@@ -31,7 +31,7 @@ cd ~/pi-voice && ./scripts/setup.sh
 pi install ~/pi-voice
 ```
 
-`pi -e <source>` tries either one for a single run without touching settings; `pi update --extensions` updates an installed one (pin `@v1` or a commit to hold still). Then restart pi, grant your terminal microphone access in System Settings → Privacy & Security → Microphone, and check `/voice-doctor` (backend, model, mic, which tab answers a tap) and `/speak status` (voice, rate, engine). macOS only: playback uses `afplay`, capture uses ffmpeg's `avfoundation`.
+`pi -e <source>` tries either one for a single run without touching settings; `pi update --extensions` updates an installed one (pin `@v1` or a commit to hold still). Then restart pi, grant your terminal microphone access in System Settings → Privacy & Security → Microphone, and check `/voice-doctor` (backend, model, mic, which tab answers a tap) and `/speak status` (voice, rate, engine). macOS only, and only tested there — see [Limitations](#limitations).
 
 ### The setup script
 
@@ -101,7 +101,9 @@ Choices made with `/voice-backend`, `/speak voice`, `/speak news`, `/speak tech`
 
 ## Limitations
 
-macOS only. One recording at a time: playback and dictation share the microphone through a lock file, so recording stops speech and that reply stays quiet for `/speak last` to re-read. Only the focused pi tab speaks or answers a headset tap — `PI_SPEAK_FOCUS=0` lifts that for playback.
+**macOS only, and only ever tested there.** The headset-tap path is the reason: it reads AVRCP commands from `mediaremoted` by streaming `/usr/bin/log`, which exists only on macOS and has no Windows or Linux equivalent. This has never been run on Windows or Linux, so treat the earbud feature as macOS-only rather than merely unverified: elsewhere you fall back to `Enter` `Enter`, and read-aloud stays idle because playback shells out to `afplay`. Capture itself is wired up for Windows (`dshow`) and Linux (`pulse`), though not tested either.
+
+One recording at a time: playback and dictation share the microphone through a lock file, so recording stops speech and that reply stays quiet for `/speak last` to re-read. Only the focused pi tab speaks or answers a headset tap — `PI_SPEAK_FOCUS=0` lifts that for playback.
 
 ## Security
 

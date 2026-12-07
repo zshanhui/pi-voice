@@ -31,7 +31,7 @@ cd ~/pi-voice && ./scripts/setup.sh
 pi install ~/pi-voice
 ```
 
-`pi -e <来源>` 可以只试一次而不写入配置；`pi update --extensions` 更新已安装的版本（用 `@v1` 或某个 commit 固定版本）。然后重启 pi，在「系统设置 → 隐私与安全性 → 麦克风」里为终端授权，并用 `/voice-doctor`（后端、模型、麦克风、哪个标签页会响应耳机点击）和 `/speak status`（音色、语速、引擎）确认。仅支持 macOS：播放用 `afplay`，录音用 ffmpeg 的 `avfoundation`。
+`pi -e <来源>` 可以只试一次而不写入配置；`pi update --extensions` 更新已安装的版本（用 `@v1` 或某个 commit 固定版本）。然后重启 pi，在「系统设置 → 隐私与安全性 → 麦克风」里为终端授权，并用 `/voice-doctor`（后端、模型、麦克风、哪个标签页会响应耳机点击）和 `/speak status`（音色、语速、引擎）确认。仅支持 macOS，且只在 macOS 上测试过——见[限制](#限制)。
 
 ### 安装脚本
 
@@ -101,7 +101,9 @@ pi install ~/pi-voice
 
 ## 限制
 
-仅支持 macOS。同一时间只能有一段录音：播放和听写通过锁文件共用麦克风，所以录音会打断朗读，而这条回答保持静默，之后可以用 `/speak last` 重读。只有当前聚焦的 pi 标签页会朗读或响应耳机点击——`PI_SPEAK_FOCUS=0` 可以解除朗读的这条限制。
+**仅支持 macOS，而且只在 macOS 上测试过。** 原因在耳机点击这条路径：它靠流式读取 `/usr/bin/log` 里 `mediaremoted` 的 AVRCP 命令，而这两样只有 macOS 才有，Windows 和 Linux 上没有对应实现。两个系统都没有实际跑过，所以耳机功能是「仅限 macOS」，而不是「还没验证」：在其他系统上只能用连按两次 `Enter`，朗读也会因播放依赖 `afplay` 而保持空闲。录音部分倒是为 Windows（`dshow`）和 Linux（`pulse`）接好了路径，但同样没有测过。
+
+同一时间只能有一段录音：播放和听写通过锁文件共用麦克风，所以录音会打断朗读，而这条回答保持静默，之后可以用 `/speak last` 重读。只有当前聚焦的 pi 标签页会朗读或响应耳机点击——`PI_SPEAK_FOCUS=0` 可以解除朗读的这条限制。
 
 ## 安全
 
