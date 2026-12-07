@@ -10,6 +10,12 @@ A headset tap starts dictation; the reply is read aloud sentence by sentence whi
 tap earbud → "listening" → talk → tap again → transcript sent → reply spoken
 ```
 
+Hear it — this reply explains how the Spanish chunk detector works, read aloud with one sentence in English, then Spanish, then Mandarin, each sentence switching voice automatically:
+
+<audio controls src="media/trilingual-demo.mp3">Your browser does not support audio; download it below.</audio>
+
+([download the demo](media/trilingual-demo.mp3))
+
 - Dictation without leaving the keyboard: one headset tap, or `Enter` `Enter`.
 - Replies read aloud as they stream, in a voice that fits the topic — news, code, or your session default.
 - Silence never reaches the model: a mute mic, a stray tap, or a whisper hallucination (`[BLANK_AUDIO]`) is dropped before it costs a call.
