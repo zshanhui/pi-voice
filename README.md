@@ -92,6 +92,7 @@ Everything is environment variables; every one is documented in the header of th
 | `PI_SPEAK_VOICE_NEWS` | `af_heart` | voice for replies that read as news reporting; the topic is scored once per reply from your prompt plus the first chunk |
 | `PI_SPEAK_VOICE_TECH` | `bm_george` | voice for replies that read as engineering, and for any reply containing a fenced code block |
 | `PI_SPEAK_RATE` | `200` | words per minute |
+| `PI_SPEAK_PLAYER` | `ffplay` | player process; `ffplay` (with ffmpeg) starts ~0.7s faster per chunk than `afplay`, which is the fallback |
 | `PI_SPEAK_STOP_KEY` | `ctrl+shift+s` | stops playback; `ctrl+s` is left alone because pi binds it to saving models and thinking |
 | `PI_SPEAK_ONLY_VOICE` | on | `0` speaks every reply, even answers to typed prompts |
 | `PI_SPEAK` | on | `0` starts with read-aloud disabled |
@@ -101,7 +102,7 @@ Choices made with `/voice-backend`, `/speak voice`, `/speak news`, `/speak tech`
 
 ## Limitations
 
-**macOS only, and only ever tested there.** The headset-tap path is the reason: it reads AVRCP commands from `mediaremoted` by streaming `/usr/bin/log`, which exists only on macOS and has no Windows or Linux equivalent. This has never been run on Windows or Linux, so treat the earbud feature as macOS-only rather than merely unverified: elsewhere you fall back to `Enter` `Enter`, and read-aloud stays idle because playback shells out to `afplay`. Capture itself is wired up for Windows (`dshow`) and Linux (`pulse`), though not tested either.
+**macOS only, and only ever tested there.** The headset-tap path is the reason: it reads AVRCP commands from `mediaremoted` by streaming `/usr/bin/log`, which exists only on macOS and has no Windows or Linux equivalent. This has never been run on Windows or Linux, so treat the earbud feature as macOS-only rather than merely unverified: elsewhere you fall back to `Enter` `Enter`, and read-aloud stays idle because playback shells out to `ffplay` or `afplay`. Capture itself is wired up for Windows (`dshow`) and Linux (`pulse`), though not tested either.
 
 One recording at a time: playback and dictation share the microphone through a lock file, so recording stops speech and that reply stays quiet for `/speak last` to re-read. Only the focused pi tab speaks or answers a headset tap — `PI_SPEAK_FOCUS=0` lifts that for playback.
 

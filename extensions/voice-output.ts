@@ -1,5 +1,5 @@
 /**
- * Pi voice output — reads assistant replies aloud (local Kokoro + macOS `afplay`).
+ * Pi voice output — reads assistant replies aloud (local Kokoro + macOS `ffplay`/`afplay`).
  *
  * v1 proof of concept. Speaks assistant prose sentence-by-sentence while the
  * message is still streaming, so audio starts before the response finishes.
@@ -32,6 +32,12 @@
  * Engine: Kokoro, local neural TTS. One long-lived Python sidecar per session,
  * so the 1.7s model load + 3.2s ONNX warmup is paid once while you are still
  * typing, not on the first sentence. ~0.45s to synthesize 3s of audio.
+ *
+ * Playback: every chunk that has finished synthesizing when the player comes free
+ * goes to a single player process, spliced by lib/wav.ts. Starting a player costs the
+ * audio device's start-up (~1.2s over Bluetooth for `afplay`, ~0.45s for `ffplay`,
+ * measured), and one plays a single file per process, so a process per sentence would
+ * put a second of dead air between sentences.
  *
  * There is no fallback engine: if Kokoro is not installed the extension stays
  * silent and says so, instead of substituting the macOS `say` voices.
@@ -81,6 +87,8 @@
  *   PI_SPEAK_MIN_CHARS    minimum chunk length, default 40
  *   PI_SPEAK_MAX_CHARS    maximum chunk length, default 320
  *   PI_SPEAK_STOP_KEY     default "ctrl+shift+s" (avoid ctrl+s: built-in save)
+ *   PI_SPEAK_PLAYER       "ffplay" (default when present) or "afplay"; ffplay starts
+ *                         ~0.7s faster per chunk on a Bluetooth output
  *   PI_SPEAK_ENTER=0      do not let Enter stop playback
  *   PI_SPEAK_ONLY_VOICE=0 speak every reply, even ones answering typed prompts
  *   PI_SPEAK_FOCUS=0      let background sessions speak (default: focused tab only)
@@ -104,6 +112,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
+
+import { joinWavs } from "./lib/wav.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -398,6 +408,19 @@ const AUTO_LANG = env("PI_SPEAK_AUTO_LANG") !== "0";
 const MIN_CHARS = Math.max(10, Number(env("PI_SPEAK_MIN_CHARS") ?? "40"));
 const MAX_CHARS = Math.max(MIN_CHARS * 2, Number(env("PI_SPEAK_MAX_CHARS") ?? "320"));
 const ANNOUNCE_CODE = env("PI_SPEAK_CODE") === "announce";
+/**
+ * Most chunks one player run will play. They are already synthesized, so batching
+ * them costs nothing but the splice; the cap only keeps a burst from handing the
+ * player a minute-long file that barge-in then has to throw away.
+ */
+const MAX_BATCH = 6;
+/**
+ * Player process. `ffplay` is preferred when present: both it and `afplay` pay the
+ * audio device's start-up per process, but measured on a Bluetooth output the
+ * start-up is ~0.45s for ffplay against ~1.15s for afplay, and that cost is paid
+ * again for every chunk that could not be batched. Set PI_SPEAK_PLAYER to pin one.
+ */
+const PLAYER_PREFERENCE = env("PI_SPEAK_PLAYER")?.toLowerCase();
 const STOP_KEY = env("PI_SPEAK_STOP_KEY") ?? "ctrl+shift+s";
 /**
  * Enter silences playback, the way a headset tap starts dictation: while audio is
@@ -733,6 +756,18 @@ interface Playback {
 	controller: AbortController;
 }
 
+/**
+ * A synthesized chunk waiting to be played.
+ *
+ * `group` is the (voice, lang, speed) triple that made the file: two chunks with
+ * the same group can share one player process, anything else cannot, because
+ * the fmt chunk would differ.
+ */
+interface QueuedWav {
+	file: string;
+	group: string;
+}
+
 export default function (pi: ExtensionAPI) {
 	let enabled = env("PI_SPEAK") !== "0";
 	let voice = DEFAULT_VOICE;
@@ -751,7 +786,9 @@ export default function (pi: ExtensionAPI) {
 	/** Bumped on every stop/new message; stale loops compare against it. */
 	let generation = 0;
 	let textQueue: string[] = [];
-	let wavQueue: string[] = [];
+	let wavQueue: QueuedWav[] = [];
+	/** Which binary actually played the last chunk; undefined until one is tried. */
+	let player: string | undefined;
 	let streaming = false;
 	/** This reply answers a typed prompt, so it is not read aloud (see promptWasTyped). */
 	let muted = false;
@@ -764,7 +801,7 @@ export default function (pi: ExtensionAPI) {
 	let playAlive = false;
 	/** Chunks being synthesized right now; keeps the player from retiring early. */
 	let activeSynth = 0;
-	/** The afplay currently running, so the mic watcher can cut it short. */
+	/** The player process currently running, so the mic watcher can cut it short. */
 	let playback: Playback | undefined;
 	let micWatch: ReturnType<typeof setInterval> | undefined;
 	let controller: AbortController | undefined;
@@ -976,7 +1013,7 @@ export default function (pi: ExtensionAPI) {
 
 	const cleanupTemps = () => {
 		// Only this process's files: a second pi session must keep its own audio.
-		for (const wav of wavQueue) rmSync(wav, { force: true });
+		for (const wav of wavQueue) rmSync(wav.file, { force: true });
 		try {
 			const mine = `${TMP_PREFIX}${process.pid}-`;
 			for (const name of readdirSync(tmpdir())) {
@@ -1032,7 +1069,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/** Synthesize one chunk to a temp wav. */
-	const synthesize = async (chunk: string, signal: AbortSignal): Promise<string> => {
+	const synthesize = async (chunk: string, signal: AbortSignal): Promise<QueuedWav> => {
 		const wavFile = join(tmpdir(), `${TMP_PREFIX}${process.pid}-${tmpSeq++}.wav`);
 		// Owner-only and exclusive: the name is predictable, so claim it before the
 		// sidecar opens it, instead of letting a planted symlink be written through.
@@ -1044,7 +1081,7 @@ export default function (pi: ExtensionAPI) {
 		const choice = voiceFor(chunk);
 		log("synth", { voice: choice.voice, lang: choice.lang, speed: choice.speed, text: chunk.slice(0, 40) });
 		await kokoroSynth(chunk, wavFile, choice.voice, choice.lang, choice.speed, signal);
-		return wavFile;
+		return { file: wavFile, group: `${choice.voice}|${choice.lang}|${choice.speed}` };
 	};
 
 	const synthLoop = async (myGen: number, signal: AbortSignal) => {
@@ -1067,7 +1104,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const wav = await synthesize(chunk, signal);
 				if (myGen !== generation || signal.aborted) {
-					rmSync(wav, { force: true });
+					rmSync(wav.file, { force: true });
 					return;
 				}
 				wavQueue.push(wav);
@@ -1081,11 +1118,82 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
+	/**
+	 * Take the chunk at the front of the queue plus every ready chunk behind it from
+	 * the same voice. Only chunks that are already synthesized are taken: batching
+	 * must never make the first word wait for the second sentence.
+	 */
+	const batchReady = (first: QueuedWav): QueuedWav[] => {
+		const batch = [first];
+		while (batch.length < MAX_BATCH && wavQueue.length > 0 && wavQueue[0].group === first.group) {
+			batch.push(wavQueue.shift()!);
+		}
+		return batch;
+	};
+
+	/**
+	 * One file for the whole batch, or the first chunk on its own when they cannot
+	 * be spliced (a format change, an unreadable file).
+	 */
+	const spliceBatch = (batch: QueuedWav[]): string => {
+		if (batch.length === 1) return batch[0].file;
+		let joined: Buffer | undefined;
+		try {
+			joined = joinWavs(batch.map((wav) => readFileSync(wav.file)));
+		} catch (error) {
+			log("batch read failed", error);
+		}
+		if (!joined) {
+			// Put them back in order and let the loop play them one at a time.
+			wavQueue.unshift(...batch.slice(1));
+			return batch[0].file;
+		}
+		const out = join(tmpdir(), `${TMP_PREFIX}${process.pid}-${tmpSeq++}.wav`);
+		try {
+			closeSync(openSync(out, "wx", 0o600));
+		} catch {
+			/* exists: writeFileSync truncates it */
+		}
+		writeFileSync(out, joined);
+		for (const wav of batch) rmSync(wav.file, { force: true });
+		log("batched", { chunks: batch.length, bytes: joined.length });
+		return out;
+	};
+
+	/**
+	 * Play one wav and resolve when it is done. ffplay exits at end of file; afplay is
+	 * the fallback because it ships with macOS, but it starts ~0.7s slower here.
+	 */
+	const playFile = async (file: string, signal: AbortSignal): Promise<void> => {
+		const argsFor = (name: string) =>
+			name === "ffplay" ? ["-nodisp", "-autoexit", "-loglevel", "quiet", file] : [file];
+		const order =
+			player === "afplay"
+				? ["afplay"]
+				: player === "ffplay"
+					? ["ffplay"]
+					: PLAYER_PREFERENCE
+						? [PLAYER_PREFERENCE]
+						: ["ffplay", "afplay"];
+		for (const candidate of order) {
+			try {
+				await pi.exec(candidate, argsFor(candidate), { timeout: 300_000, signal });
+				player = candidate;
+				return;
+			} catch (error) {
+				// Only a missing binary is worth retrying with the other player; an abort
+				// or a playback error means this chunk is over either way.
+				if (signal.aborted || !/ENOENT/.test(String(error))) throw error;
+				log("player unavailable", candidate);
+			}
+		}
+	};
+
 	const playLoop = async (myGen: number, signal: AbortSignal) => {
 		let idleStreak = 0;
 		while (!signal.aborted && myGen === generation) {
-			const wav = wavQueue.shift();
-			if (wav === undefined) {
+			const first = wavQueue.shift();
+			if (first === undefined) {
 				// Retire only once nothing is queued, nothing is streaming and no
 				// synthesis is in flight ('idle' twice, so a chunk landing between two
 				// polls cannot slip through).
@@ -1100,6 +1208,10 @@ export default function (pi: ExtensionAPI) {
 			}
 			idleStreak = 0;
 
+			// One player run for every chunk that is already finished: each process costs
+			// the audio device's start-up, and no player takes more than one file.
+			const wav = spliceBatch(batchReady(first));
+
 			// A recording that started between iterations ends playback outright;
 			// startMicWatch normally gets there first (see cancelForMic).
 			if (micActive()) {
@@ -1113,7 +1225,7 @@ export default function (pi: ExtensionAPI) {
 			signal.addEventListener("abort", onAbort, { once: true });
 			playback = playing;
 			try {
-				await pi.exec("afplay", [wav], { timeout: 300_000, signal: playing.controller.signal });
+				await playFile(wav, playing.controller.signal);
 			} catch (error) {
 				if (!signal.aborted) log("playback failed", error);
 			} finally {

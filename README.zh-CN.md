@@ -92,6 +92,7 @@ pi install ~/pi-voice
 | `PI_SPEAK_VOICE_NEWS` | `af_heart` | 读起来像新闻报道的回答用这个音色；每条回答只从你的提问加第一段里判定一次 |
 | `PI_SPEAK_VOICE_TECH` | `bm_george` | 读起来像工程内容的回答用这个音色；带代码块的回答也会切到它 |
 | `PI_SPEAK_RATE` | `200` | 每分钟词数 |
+| `PI_SPEAK_PLAYER` | `ffplay` | 播放进程；有 ffmpeg 时用 `ffplay`，每段启动比 `afplay` 快约 0.7 秒，后者是兼底 |
 | `PI_SPEAK_STOP_KEY` | `ctrl+shift+s` | 停止播放的快捷键；不动 `ctrl+s`，因为 pi 已经把它绑给了保存模型和思考设置 |
 | `PI_SPEAK_ONLY_VOICE` | 开 | 设为 `0` 时所有回答都朗读，包括对键盘提问的回答 |
 | `PI_SPEAK` | 开 | 设为 `0` 时启动即为关闭朗读 |
@@ -101,7 +102,7 @@ pi install ~/pi-voice
 
 ## 限制
 
-**仅支持 macOS，而且只在 macOS 上测试过。** 原因在耳机点击这条路径：它靠流式读取 `/usr/bin/log` 里 `mediaremoted` 的 AVRCP 命令，而这两样只有 macOS 才有，Windows 和 Linux 上没有对应实现。两个系统都没有实际跑过，所以耳机功能是「仅限 macOS」，而不是「还没验证」：在其他系统上只能用连按两次 `Enter`，朗读也会因播放依赖 `afplay` 而保持空闲。录音部分倒是为 Windows（`dshow`）和 Linux（`pulse`）接好了路径，但同样没有测过。
+**仅支持 macOS，而且只在 macOS 上测试过。** 原因在耳机点击这条路径：它靠流式读取 `/usr/bin/log` 里 `mediaremoted` 的 AVRCP 命令，而这两样只有 macOS 才有，Windows 和 Linux 上没有对应实现。两个系统都没有实际跑过，所以耳机功能是「仅限 macOS」，而不是「还没验证」：在其他系统上只能用连按两次 `Enter`，朗读也会因播放依赖 `ffplay` 或 `afplay` 而保持空闲。录音部分倒是为 Windows（`dshow`）和 Linux（`pulse`）接好了路径，但同样没有测过。
 
 同一时间只能有一段录音：播放和听写通过锁文件共用麦克风，所以录音会打断朗读，而这条回答保持静默，之后可以用 `/speak last` 重读。只有当前聚焦的 pi 标签页会朗读或响应耳机点击——`PI_SPEAK_FOCUS=0` 可以解除朗读的这条限制。
 
