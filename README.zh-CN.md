@@ -92,6 +92,7 @@ pi install ~/pi-voice
 | `PI_VOICE_QWEN_DIR` | `~/.pi/voice-qwen` | Qwen 后端使用的虚拟环境、sidecar 和模型权重 |
 | `PI_SPEAK_VOICE` | `am_michael` | 朗读音色，例如 `af_heart`、`bm_george` |
 | `PI_SPEAK_VOICE_ZH` | `zf_xiaoxiao` | 只要一个片段里出现中文就用这个音色——英文音色完全读不出中文，而中文音色读英文只是带口音 |
+| `PI_SPEAK_VOICE_ES` | `ef_dora` | 检测到西班牙语的片段用这个音色，中英西混排的回复按句子切换（`/speak es` 可换） |
 | `PI_SPEAK_VOICE_NEWS` | `af_heart` | 读起来像新闻报道的回答用这个音色；每条回答只从你的提问加第一段里判定一次 |
 | `PI_SPEAK_VOICE_TECH` | `bm_george` | 读起来像工程内容的回答用这个音色；带代码块的回答也会切到它 |
 | `PI_SPEAK_RATE` | `200` | 每分钟词数 |

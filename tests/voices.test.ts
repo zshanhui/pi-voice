@@ -17,12 +17,12 @@ test("every voice is listed, sorted so the language prefixes group", () => {
 });
 
 test("the Chinese picker only offers Mandarin voices", () => {
-	assert.deepEqual(voiceOptions(MODEL, true), ["zf_xiaobei", "zm_yunxi"]);
+	assert.deepEqual(voiceOptions(MODEL, "chinese"), ["zf_xiaobei", "zm_yunxi"]);
 });
 
 test("an empty list stays empty instead of inventing voices", () => {
 	assert.deepEqual(voiceOptions([]), []);
-	assert.deepEqual(voiceOptions([], true), []);
+	assert.deepEqual(voiceOptions([], "chinese"), []);
 });
 
 test("sorting is stable and does not mutate the caller's array", () => {

@@ -6,12 +6,14 @@ import {
 	flushText,
 	hardWrap,
 	hasHan,
+	isSpanish,
 	isStreamablePartial,
 	messageText,
 	speakable,
 	speechWeight,
 	splitSentences,
 	topicOf,
+	voiceOptions,
 } from "../extensions/voice-output.ts";
 import { cleanedTranscript, voicePrompt } from "../extensions/voice-input.ts";
 
@@ -251,4 +253,30 @@ test("stripCueBlocks drops a Chinese subtitle credit", () => {
 test("stripCueBlocks keeps real Chinese speech that happens to mention 翻译", () => {
 	// "翻译" alone is a normal word; only the credit-style block is a cue.
 	assert.equal(cleanedTranscript("你帮我翻译一下这句话"), "你帮我翻译一下这句话");
+});
+
+// --- Spanish detection ------------------------------------------------------
+
+test("isSpanish spots plain Spanish sentences by function words", () => {
+	assert.equal(isSpanish("Claro que sí, te respondo en español."), true);
+	assert.equal(isSpanish("Para arreglar esto de forma permanente, puedes cambiar el remoto a HTTPS."), true);
+	assert.equal(isSpanish("La rama principal del repositorio remoto coincide exactamente con la local."), true);
+});
+
+test("isSpanish spots Spanish by accents even with few stop words", () => {
+	assert.equal(isSpanish("Verificación rápida: señalización, año, niño."), true);
+	assert.equal(isSpanish("¿Cómo está usted?"), true);
+});
+
+test("isSpanish rejects English, including sentences with stray accents", () => {
+	assert.equal(isSpanish("Yes, all of our changes are already pushed to the remote repository."), false);
+	assert.equal(isSpanish("The remote main branch matches your local one exactly."), false);
+	assert.equal(isSpanish("I had a café and a crème brûlée with Pokémon friends."), false);
+});
+
+test("voiceOptions filters Spanish voices by the e_ prefix", () => {
+	const all = ["af_heart", "am_michael", "bm_george", "ef_dora", "em_alex", "zf_xiaoxiao", "zm_yunjian"];
+	assert.deepEqual(voiceOptions(all, "spanish"), ["ef_dora", "em_alex"]);
+	assert.deepEqual(voiceOptions(all, "chinese"), ["zf_xiaoxiao", "zm_yunjian"]);
+	assert.ok(voiceOptions(all, "english").includes("af_heart"));
 });

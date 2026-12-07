@@ -77,8 +77,9 @@
  *                         Kokoro's speed->duration mapping is stepped, not linear:
  *                         1.25 = +17% pace, 1.33 = +27%, 1.34 = +39%. Tune by ear.
  *   PI_SPEAK_SPEED_ZH     Chinese tempo multiplier, default 1.0 (Mandarin stretches at speed)
- *   PI_SPEAK_LANG         default en-us; zh maps to espeak's cmn
+ *   PI_SPEAK_LANG         default en-us; zh maps to espeak's cmn; Spanish chunks use es
  *   PI_SPEAK_VOICE_ZH     voice for any chunk containing Chinese, default zf_xiaoxiao
+ *   PI_SPEAK_VOICE_ES     voice for chunks detected as Spanish, default ef_dora
  *   PI_SPEAK_VOICE_NEWS   voice for news/briefing replies, default af_heart
  *   PI_SPEAK_VOICE_TECH   voice for technical replies, default bm_george
  *   PI_SPEAK_AUTO_LANG=0  disable per-chunk language detection, so everything uses
@@ -138,12 +139,13 @@ const ENV_RATE = (() => {
 interface OutputConfig {
 	voice?: string;
 	zhVoice?: string;
+	esVoice?: string;
 	newsVoice?: string;
 	techVoice?: string;
 	rate?: number;
 }
 
-const CONFIG_KEYS: Array<keyof OutputConfig> = ["voice", "zhVoice", "newsVoice", "techVoice", "rate"];
+const CONFIG_KEYS: Array<keyof OutputConfig> = ["voice", "zhVoice", "esVoice", "newsVoice", "techVoice", "rate"];
 const configPath = () => join(homedir(), ".pi", "agent", "voice-output.json");
 
 function readConfig(): OutputConfig {
@@ -241,8 +243,9 @@ const MIC_LOCK_TTL_MS = 15_000;
  * pf_/pm_ Portuguese, zf_/zm_ Mandarin. Sorting groups them by language, which is
  * what makes a 50-entry picker scannable.
  */
-export function voiceOptions(voices: string[], chinese = false): string[] {
-	const list = chinese ? voices.filter((name) => /^z[fm]_/i.test(name)) : voices;
+export function voiceOptions(voices: string[], kind: "english" | "chinese" | "spanish" = "english"): string[] {
+	const re = kind === "chinese" ? /^z[fm]_/i : kind === "spanish" ? /^e[fm]_/i : null;
+	const list = re ? voices.filter((name) => re.test(name)) : voices;
 	return [...list].sort((a, b) => a.localeCompare(b));
 }
 
@@ -325,6 +328,54 @@ export function hasHan(text: string): boolean {
 	return /[\u3400-\u4dbf\u4e00-\u9fff]/.test(text);
 }
 
+/** Words that only exist in Spanish (word-level, lowercase). */
+const ES_WORDS = new Set([
+	"el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "al", "que",
+	"en", "es", "son", "con", "por", "para", "pero", "mas", "como", "muy", "tambien",
+	"cuando", "porque", "hay", "esta", "estan", "puede", "puedo", "todo", "todos",
+	"toda", "todas", "este", "estos", "estas", "ese", "eso", "se", "su", "sus",
+	"yo", "tu", "él", "ella", "ellos", "ellas", "nosotros", "nos", "te", "hola",
+	"gracias", "aqui", "ahora", "mismo", "verdad", "entonces", "solo", "sobre",
+	"entre", "desde", "hasta", "donde", "quien", "cual", "cuales", "tambien",
+]);
+
+/** Words that only exist in English, used to veto false positives. */
+const EN_WORDS = new Set([
+	"the", "and", "is", "are", "was", "were", "of", "to", "with", "for", "that",
+	"this", "you", "your", "it", "its", "have", "has", "will", "can", "from",
+	"they", "them", "their", "there", "here", "what", "when", "how", "why",
+	"not", "but", "all", "one", "two", "new", "now", "just", "like", "more",
+	"than", "then", "into", "out", "on", "at", "by", "or", "if", "we", "our",
+	"us", "be", "been", "do", "does", "did", "get", "got", "make", "made",
+]);
+
+const ES_ACCENTS = /[\u00c1\u00e1\u00c9\u00e9\u00cd\u00ed\u00d3\u00f3\u00da\u00fa\u00dc\u00fc\u00d1\u00f1]/g;
+const ES_STRONG = /[\u00bf\u00a1\u00d1\u00f1]/g; // ¿ ¡ ñ — Spanish-only characters
+
+/**
+ * Per-chunk Spanish detection. Latin script means no Han-style shortcut, so
+ * this weighs Spanish-only words and accented characters against an English
+ * veto list. Alternating-language replies are one sentence per chunk, and
+ * function words dominate there, which is exactly what this scores.
+ */
+export function isSpanish(text: string): boolean {
+	let esWords = 0;
+	let es = 0;
+	let en = 0;
+	for (const word of text.toLowerCase().match(/[a-z\u00c0-\u00ff]+/g) ?? []) {
+		if (ES_WORDS.has(word)) {
+			esWords += 1;
+			es += 1;
+		} else if (EN_WORDS.has(word)) en += 1;
+	}
+	// ¿ ¡ ñ are Spanish-only characters; other accents (é é é) show up in
+	// English loan words like café, so they weigh one point and cannot carry
+	// the decision on their own.
+	const strong = text.match(ES_STRONG)?.length ?? 0;
+	es += (text.match(ES_ACCENTS)?.length ?? 0) + 2 * strong;
+	return es >= 2 && es > en && (esWords > 0 || strong > 0);
+}
+
 /**
  * Words that mark a reply as news reporting rather than explanation. Deliberately
  * concrete: domain nouns and news verbs, not filler like "today" or "week", which
@@ -396,6 +447,7 @@ const DEFAULT_VOICE = env("PI_SPEAK_VOICE") ?? SAVED.voice ?? "am_michael";
  * the session default is English.
  */
 let ZH_VOICE = env("PI_SPEAK_VOICE_ZH") ?? SAVED.zhVoice ?? "zf_xiaoxiao";
+let ES_VOICE = env("PI_SPEAK_VOICE_ES") ?? SAVED.esVoice ?? "ef_dora";
 
 /**
  * Topic voices. A news briefing and a code walkthrough are read by different people
@@ -1059,6 +1111,7 @@ export default function (pi: ExtensionAPI) {
 		const base = rate / 200;
 		const clamp = (value: number) => Math.max(0.6, Math.min(1.6, value));
 		if (AUTO_LANG && hasHan(text)) return { voice: ZH_VOICE, lang: "cmn", speed: clamp(base * SPEED_ZH) };
+		if (AUTO_LANG && isSpanish(text)) return { voice: ES_VOICE, lang: "es", speed: clamp(base * SPEED_EN) };
 		// News vs technical is decided once per reply, from the prompt plus the first
 		// chunk, so the voice does not drift from sentence to sentence. The one signal
 		// allowed to override that decision is a code block (below): showing code is
@@ -1427,6 +1480,7 @@ export default function (pi: ExtensionAPI) {
 		const saved = readConfig();
 		if (!env("PI_SPEAK_VOICE") && saved.voice) voice = saved.voice;
 		if (!env("PI_SPEAK_VOICE_ZH") && saved.zhVoice) ZH_VOICE = saved.zhVoice;
+		if (!env("PI_SPEAK_VOICE_ES") && saved.esVoice) ES_VOICE = saved.esVoice;
 		if (!env("PI_SPEAK_VOICE_NEWS") && saved.newsVoice) NEWS_VOICE = saved.newsVoice;
 		if (!env("PI_SPEAK_VOICE_TECH") && saved.techVoice) TECH_VOICE = saved.techVoice;
 		if (ENV_RATE === undefined && typeof saved.rate === "number") rate = saved.rate;
@@ -1662,7 +1716,7 @@ export default function (pi: ExtensionAPI) {
 	const chooseVoice = async (
 		ctx: ExtensionContext,
 		title: string,
-		chinese: boolean,
+		kind: "english" | "chinese" | "spanish",
 		current: string,
 	): Promise<string | undefined> => {
 		if (!ctx.hasUI) return undefined;
@@ -1674,9 +1728,9 @@ export default function (pi: ExtensionAPI) {
 			);
 			return undefined;
 		}
-		const options = voiceOptions(all, chinese);
+		const options = voiceOptions(all, kind);
 		if (options.length === 0) {
-			ctx.ui.notify(`Voice output: no ${chinese ? "Chinese" : "English"} voices in this model`, "warning");
+			ctx.ui.notify(`Voice output: no ${kind === "chinese" ? "Chinese" : kind === "spanish" ? "Spanish" : "English"} voices in this model`, "warning");
 			return undefined;
 		}
 		const labelled = options.map((name) => (name === current ? `${name} (current)` : name));
@@ -1687,10 +1741,10 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const describe = () =>
-		`${enabled ? "on" : "off"} · voice=${voice} (news: ${NEWS_VOICE}, tech: ${TECH_VOICE})${AUTO_LANG ? ` (zh: ${ZH_VOICE})` : ""} · rate=${rate}wpm (en ×${SPEED_EN}, zh ×${SPEED_ZH}) · lang=${SPEAK_LANG} · stop=${STOP_KEY}${ENTER_STOP ? "+enter" : ""}`;
+		`${enabled ? "on" : "off"} · voice=${voice} (news: ${NEWS_VOICE}, tech: ${TECH_VOICE})${AUTO_LANG ? ` (zh: ${ZH_VOICE}, es: ${ES_VOICE})` : ""} · rate=${rate}wpm (en ×${SPEED_EN}, zh ×${SPEED_ZH}) · lang=${SPEAK_LANG} · stop=${STOP_KEY}${ENTER_STOP ? "+enter" : ""}`;
 
 	pi.registerCommand("speak", {
-		description: "Read assistant replies aloud (on|off|status|stop|last|rate|voice|news|tech|uninstall)",
+		description: "Read assistant replies aloud (on|off|status|stop|last|rate|voice|zh|es|news|tech|uninstall)",
 		handler: async (args, ctx) => {
 			const [head, ...rest] = args.trim().split(/\s+/);
 			const arg = (head ?? "").toLowerCase();
@@ -1737,7 +1791,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (arg === "voice") {
 				if (!value) {
-					const picked = await chooseVoice(ctx, "English voice", false, voice);
+					const picked = await chooseVoice(ctx, "English voice", "english", voice);
 					if (picked) {
 						voice = picked;
 						saveConfig({ voice });
@@ -1750,9 +1804,24 @@ export default function (pi: ExtensionAPI) {
 				if (ctx.hasUI) ctx.ui.notify(`Voice output: ${describe()} · saved`, "info");
 				return;
 			}
+			if (arg === "es" || arg === "spanish") {
+				if (!value) {
+					const picked = await chooseVoice(ctx, "Spanish voice", "spanish", ES_VOICE);
+					if (picked) {
+						ES_VOICE = picked;
+						saveConfig({ esVoice: picked });
+						if (ctx.hasUI) ctx.ui.notify(`Voice output: ${describe()} · saved`, "info");
+					}
+					return;
+				}
+				ES_VOICE = value;
+				saveConfig({ esVoice: value });
+				if (ctx.hasUI) ctx.ui.notify(`Voice output: ${describe()} · saved`, "info");
+				return;
+			}
 			if (arg === "zh") {
 				if (!value) {
-					const picked = await chooseVoice(ctx, "Chinese voice", true, ZH_VOICE);
+					const picked = await chooseVoice(ctx, "Chinese voice", "chinese", ZH_VOICE);
 					if (picked) {
 						ZH_VOICE = picked;
 						saveConfig({ zhVoice: picked });
@@ -1769,7 +1838,7 @@ export default function (pi: ExtensionAPI) {
 				const isNews = arg === "news";
 				const current = isNews ? NEWS_VOICE : TECH_VOICE;
 				if (!value) {
-					const picked = await chooseVoice(ctx, `Voice for ${isNews ? "news" : "technical"} replies`, false, current);
+					const picked = await chooseVoice(ctx, `Voice for ${isNews ? "news" : "technical"} replies`, "english", current);
 					if (!picked) return;
 					if (isNews) NEWS_VOICE = picked;
 					else TECH_VOICE = picked;

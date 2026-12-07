@@ -92,6 +92,7 @@ Everything is environment variables; every one is documented in the header of th
 | `PI_VOICE_QWEN_DIR` | `~/.pi/voice-qwen` | venv, sidecar and weights for the Qwen backend |
 | `PI_SPEAK_VOICE` | `am_michael` | TTS voice, e.g. `af_heart`, `bm_george` |
 | `PI_SPEAK_VOICE_ZH` | `zf_xiaoxiao` | voice for any chunk containing Chinese — the English voice cannot pronounce Chinese at all, while the Chinese voice reads English with an accent |
+| `PI_SPEAK_VOICE_ES` | `ef_dora` | voice for chunks detected as Spanish, so mixed English/Spanish replies switch per sentence (`/speak es` picks another) |
 | `PI_SPEAK_VOICE_NEWS` | `af_heart` | voice for replies that read as news reporting; the topic is scored once per reply from your prompt plus the first chunk |
 | `PI_SPEAK_VOICE_TECH` | `bm_george` | voice for replies that read as engineering, and for any reply containing a fenced code block |
 | `PI_SPEAK_RATE` | `200` | words per minute |
