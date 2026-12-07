@@ -44,6 +44,7 @@ pi install ~/pi-voice
 | `./scripts/setup.sh --yes` | 全程不询问 |
 | `./scripts/setup.sh --whisper small.en` | 安装另一个 whisper 模型 |
 | `./scripts/setup.sh --api-only` | 不装本地模型，只检查有没有 API key |
+| `./scripts/setup.sh --qwen` | 加上支持中文的 Qwen3-ASR 后端（约 1.6 GB） |
 
 安装位置：`KOKORO_DIR`、`CUES_DIR`、`PI_VOICE_MODELS_DIR`、`PYTHON`。
 
@@ -86,7 +87,9 @@ pi install ~/pi-voice
 | `PI_VOICE_MIN_DB` | `-40` | 静音阈值（dBFS）——低于此值的片段不会被转写 |
 | `PI_VOICE_CUE_DELAY_MS` | `1000` | 念出「listening」之前先录音多久；设备慢就调大 |
 | `PI_VOICE_EARBUD` | 开 | 设为 `0` 关闭耳机监听 |
-| `PI_VOICE_BACKEND` | `auto` | `whisper-cli`、`parakeet`、`mlx` 或 `api`（需要 `PI_VOICE_API_KEY`） |
+| `PI_VOICE_BACKEND` | `auto` | `whisper-cli`、`parakeet`、`mlx`、`qwen` 或 `api`（需要 `PI_VOICE_API_KEY`） |
+| `PI_VOICE_LANG` | `en` | 给 whisper 和 API 用的语种提示；Qwen 后端不吃这个，它按每一段自动判定——中英混说就靠这个 |
+| `PI_VOICE_QWEN_DIR` | `~/.pi/voice-qwen` | Qwen 后端使用的虚拟环境、sidecar 和模型权重 |
 | `PI_SPEAK_VOICE` | `am_michael` | 朗读音色，例如 `af_heart`、`bm_george` |
 | `PI_SPEAK_VOICE_ZH` | `zf_xiaoxiao` | 只要一个片段里出现中文就用这个音色——英文音色完全读不出中文，而中文音色读英文只是带口音 |
 | `PI_SPEAK_VOICE_NEWS` | `af_heart` | 读起来像新闻报道的回答用这个音色；每条回答只从你的提问加第一段里判定一次 |
@@ -99,6 +102,10 @@ pi install ~/pi-voice
 | `PI_SPEAK_FOCUS` | 开 | 设为 `0` 时后台会话也会朗读 |
 
 用 `/voice-backend`、`/speak voice`、`/speak news`、`/speak tech` 和 `/speak rate` 做出的选择保存在 `~/.pi/agent/voice-*.json` 里——直接编辑这些文件，下一次回答就会用新值，不需要 reload。
+
+### 中文与混说语音
+
+whisper 的本地模型要么只懂英文（默认的 `base.en`），要么必须先告诉它语种——而一句话里在普通话、粤语、英文、马来语之间来回切换时，后者就会失效。`./scripts/setup.sh --qwen` 改为安装 Qwen3-ASR-0.6B：30 种语言、22 种中文方言，并且每一段自动判定语种，什么都不用声明。它通过 MLX 在本地常驻进程里跑，占约 1.6 GB 磁盘和 2 GB 内存，在 M 系列笔记本上大约四倍实时，并且永远不会被自动选中——用 `/voice-backend qwen` 或 `PI_VOICE_BACKEND=qwen` 显式选用。
 
 ## 限制
 

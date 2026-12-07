@@ -13,7 +13,7 @@ import {
 	splitSentences,
 	topicOf,
 } from "../extensions/voice-output.ts";
-import { voicePrompt } from "../extensions/voice-input.ts";
+import { cleanedTranscript, voicePrompt } from "../extensions/voice-input.ts";
 
 test("splitSentences cuts on sentence ends but not on numbers, paths or abbreviations", () => {
 	const { chunks } = splitSentences(
@@ -237,4 +237,18 @@ test("messageText handles a plain string, and a message with no content", () => 
 	assert.equal(messageText({ content: "just text" }), "just text");
 	assert.equal(messageText({}), "");
 	assert.equal(messageText({ content: 42 }), "");
+});
+
+// --- Chinese non-speech cues ----------------------------------------------
+// A Chinese clip wants a Chinese model, so whisper's subtitle credits and
+// subscribe requests arrive as normal text and must not be sent as speech.
+
+test("stripCueBlocks drops a Chinese subtitle credit", () => {
+	assert.equal(cleanedTranscript("[字幕由Amara.org社区提供] 我們今天去吃肉骨茶"), "我們今天去吃肉骨茶");
+	assert.equal(cleanedTranscript("（请不吝点赞订阅转发打赏支持明镜与点点栏目）今天天气不错"), "今天天气不错");
+});
+
+test("stripCueBlocks keeps real Chinese speech that happens to mention 翻译", () => {
+	// "翻译" alone is a normal word; only the credit-style block is a cue.
+	assert.equal(cleanedTranscript("你帮我翻译一下这句话"), "你帮我翻译一下这句话");
 });

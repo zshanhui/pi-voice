@@ -44,6 +44,7 @@ Idempotent, HTTPS-only, and it asks before every large download. It installs ffm
 | `./scripts/setup.sh --yes` | unattended |
 | `./scripts/setup.sh --whisper small.en` | install a different whisper model |
 | `./scripts/setup.sh --api-only` | no local models, just check for an API key |
+| `./scripts/setup.sh --qwen` | add the Chinese-capable Qwen3-ASR backend (~1.6 GB) |
 
 Where things land: `KOKORO_DIR`, `CUES_DIR`, `PI_VOICE_MODELS_DIR`, `PYTHON`.
 
@@ -86,7 +87,9 @@ Everything is environment variables; every one is documented in the header of th
 | `PI_VOICE_MIN_DB` | `-40` | silence gate in dBFS — clips quieter than this are never transcribed |
 | `PI_VOICE_CUE_DELAY_MS` | `1000` | how long capture runs before "listening" is spoken; raise it on slow devices |
 | `PI_VOICE_EARBUD` | on | `0` disables the headset watcher |
-| `PI_VOICE_BACKEND` | `auto` | `whisper-cli`, `parakeet`, `mlx`, or `api` (needs `PI_VOICE_API_KEY`) |
+| `PI_VOICE_BACKEND` | `auto` | `whisper-cli`, `parakeet`, `mlx`, `qwen`, or `api` (needs `PI_VOICE_API_KEY`) |
+| `PI_VOICE_LANG` | `en` | language hint for whisper and the API; the Qwen backend ignores it and detects per clip, which is what mixed Chinese/English needs |
+| `PI_VOICE_QWEN_DIR` | `~/.pi/voice-qwen` | venv, sidecar and weights for the Qwen backend |
 | `PI_SPEAK_VOICE` | `am_michael` | TTS voice, e.g. `af_heart`, `bm_george` |
 | `PI_SPEAK_VOICE_ZH` | `zf_xiaoxiao` | voice for any chunk containing Chinese — the English voice cannot pronounce Chinese at all, while the Chinese voice reads English with an accent |
 | `PI_SPEAK_VOICE_NEWS` | `af_heart` | voice for replies that read as news reporting; the topic is scored once per reply from your prompt plus the first chunk |
@@ -99,6 +102,10 @@ Everything is environment variables; every one is documented in the header of th
 | `PI_SPEAK_FOCUS` | on | `0` lets background sessions speak too |
 
 Choices made with `/voice-backend`, `/speak voice`, `/speak news`, `/speak tech` and `/speak rate` persist in `~/.pi/agent/voice-*.json` — edit those files and the next reply uses the new value, no reload.
+
+### Chinese and mixed-language audio
+
+Whisper's local models are either English-only (the `base.en` default) or need to be told which language to expect, which is what breaks on someone switching between Mandarin, Cantonese, English and Malay in one sentence. `./scripts/setup.sh --qwen` installs Qwen3-ASR-0.6B instead: 30 languages, 22 Chinese dialects, and per-clip language detection, so nothing has to be declared. It runs locally through MLX in a warm sidecar, costs about 1.6 GB on disk and 2 GB of memory, transcribes at roughly four times realtime on an M-series laptop, and is never selected automatically — choose it with `/voice-backend qwen` or `PI_VOICE_BACKEND=qwen`.
 
 ## Limitations
 

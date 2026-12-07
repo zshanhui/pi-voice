@@ -29,6 +29,7 @@
   },
   "files": [
     "extensions",
+    "qwen",
     "kokoro",
     "cues",
     "scripts",

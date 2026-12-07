@@ -20,12 +20,13 @@
  *
  * Commands:
  *   /voice          toggle recording (fallback when the Enter gesture is disabled)
- *   /voice-backend  switch backend: local (parakeet) | whisper | deepinfra | auto | status
+ *   /voice-backend  switch backend: local (parakeet) | whisper | qwen | deepinfra | auto | status
  *   /voice-doctor   print resolved backend, model, mic
  *
  * Backend selection precedence: PI_VOICE_BACKEND env → `<agent dir>/voice-input.json`
  * (written by `/voice-backend`) → "auto". `auto` prefers whisper.cpp, then
- * Parakeet, then mlx-whisper, then the HTTP API.
+ * Parakeet, then mlx-whisper, then the HTTP API; Qwen is never picked automatically,
+ * because it costs ~2 GB of memory and is for people who asked for Chinese.
  *
  * Keys while recording or transcribing:
  *   enter         accept: stop recording and transcribe; cancel transcription
@@ -39,9 +40,12 @@
  * keeps Enter for itself, so those menus stay usable.
  *
  * Environment:
- *   PI_VOICE_BACKEND   auto | parakeet | whisper-cli | mlx | api, default auto
+ *   PI_VOICE_BACKEND   auto | parakeet | whisper-cli | mlx | qwen | api, default auto
  *   PI_VOICE_MODEL     model path/id for the selected backend
- *   PI_VOICE_LANG      language code, default "en"
+ *   PI_VOICE_LANG      language code, default "en" (Qwen detects it when unset)
+ *   PI_VOICE_QWEN_DIR  venv, sidecar and weights for the Qwen backend,
+ *                      default ~/.pi/voice-qwen
+ *   PI_VOICE_QWEN_MODEL  weights directory, default <QWEN_DIR>/models/<model>
  *   PI_VOICE_MIC       capture device (macOS: avfoundation index, default auto)
  *   PI_VOICE_MIN_SEC   minimum usable recording length, default 0.5
  *   PI_VOICE_MIN_DB    silence gate: peak level below this dBFS means the clip is
@@ -147,6 +151,16 @@ const env = (name: string): string | undefined => {
 };
 
 const LANG = env("PI_VOICE_LANG") ?? "en";
+/**
+ * Qwen3-ASR, the Chinese-capable backend. Weights, venv and sidecar are all
+ * optional: when any of them is missing the backend is simply not a candidate, so
+ * an install without it behaves exactly as it did before.
+ */
+const QWEN_DIR = env("PI_VOICE_QWEN_DIR") ?? join(homedir(), ".pi", "voice-qwen");
+const QWEN_PY = join(QWEN_DIR, "bin", "python");
+const QWEN_SIDECAR = join(QWEN_DIR, "sidecar.py");
+/** One directory of weights per model name, unless the path is overridden. */
+const qwenModelDir = (model: string): string => env("PI_VOICE_QWEN_MODEL") ?? join(QWEN_DIR, "models", model);
 const MIN_SECONDS = Number(env("PI_VOICE_MIN_SEC") ?? "0.5");
 /**
  * Silence gate, in dBFS peak level. A mic pressed by accident (or a muted headset)
@@ -421,7 +435,7 @@ function configuredModel(): string | undefined {
 	return env("PI_VOICE_MODEL") ?? readConfig().model;
 }
 
-type BackendKind = "parakeet" | "whisper-cli" | "mlx" | "api";
+type BackendKind = "parakeet" | "whisper-cli" | "mlx" | "qwen" | "api";
 
 interface Backend {
 	kind: BackendKind;
@@ -433,6 +447,7 @@ const DEFAULT_MODELS: Record<BackendKind, string> = {
 	parakeet: "ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
 	"whisper-cli": "ggml-base.en.bin",
 	mlx: "mlx-community/whisper-large-v3-turbo",
+	qwen: "Qwen3-ASR-0.6B-bf16",
 	api: "whisper-1",
 };
 
@@ -537,6 +552,12 @@ async function pickBackend(pi: ExtensionAPI): Promise<Backend> {
 				: "no whisper-cli/whisper binary (brew install whisper-cpp)",
 		},
 		{
+			kind: "qwen",
+			ready: qwenAvailable(explicitModel ?? DEFAULT_MODELS.qwen),
+			resolve: () => ({ kind: "qwen", model: explicitModel ?? DEFAULT_MODELS.qwen }),
+			reason: `Qwen3-ASR is not installed (run './scripts/setup.sh --qwen', expects ${QWEN_DIR})`,
+		},
+		{
 			kind: "parakeet",
 			ready: Boolean(tools.has("parakeet-cli") && parakeetModel),
 			resolve: () => ({ kind: "parakeet", model: parakeetModel! }),
@@ -560,7 +581,7 @@ async function pickBackend(pi: ExtensionAPI): Promise<Backend> {
 
 	const usable = requested === "auto" ? candidates : candidates.filter((candidate) => candidate.kind === requested);
 	if (usable.length === 0) {
-		throw new Error(`Unknown PI_VOICE_BACKEND "${requested}". Use auto, parakeet, whisper-cli, mlx, or api`);
+		throw new Error(`Unknown PI_VOICE_BACKEND "${requested}". Use auto, parakeet, whisper-cli, mlx, qwen, or api`);
 	}
 	const chosen = usable.find((candidate) => candidate.ready);
 	if (chosen) return chosen.resolve();
@@ -680,24 +701,45 @@ export function peakDb(buffer: Buffer): number {
  */
 const CUE_WORD =
 	/\b(?:blank[\s_]?audio|audio|silence|silent|music|noise|inaudible|unintelligible|indistinct|laugh\w*|applaud\w*|applause|cheer\w*|sound|sounds|effects|static|buzz\w*|hum\w*|beep\w*|click\w*|cough\w*|sigh\w*|breath\w*|rustl\w*|tap\w*|typ\w*|ring\w*|wind|rain|thunder|background|instrumental|speaking|speech|foreign|muffled|crosstalk|clearing|sniff\w*|cry\w*|bark\w*|siren\w*|alarm)\b/;
-const CUE_BLOCK = /\[([^\]]{0,80})\]|\(([^)]{0,80})\)/g;
+/**
+ * Bracketed or parenthesised asides, ASCII or full-width: Chinese cues arrive as
+ * （字幕由…提供）, so only matching ASCII would leave them in the transcript.
+ */
+const CUE_BLOCK = /\[([^\]]{0,80})\]|\(([^)]{0,80})\)|【([^】]{0,80})】|（([^）]{0,80})）/g;
 /** Cue blocks are terse: `[MUSIC PLAYING IN THE BACKGROUND]` is five words. */
 const CUE_MAX_WORDS = 6;
+/**
+ * Whisper's Chinese siblings of those cues: subtitle credits and subscribe
+ * requests. A Chinese clip prefers a Chinese model, so these arrive as ordinary
+ * text and would otherwise be sent as if they had been spoken.
+ */
+const CJK_CUE =
+	/字幕|翻译|翻譯|校对|校對|聽打|听写|聽寫|志愿者|志願者|点赞|點贊|订阅|訂閱|转发|轉發|打赏|打賞|明镜|明鏡|点点栏目|點點欄目|感谢观看|感謝觀看|感谢收看|感謝收看|请不吝|請不吝/;
 const MUSIC_NOTE = /[♪♫♬]/g;
 
 export function stripCueBlocks(text: string): string {
-	return text.replace(CUE_BLOCK, (block, bracketed: string | undefined, paren: string | undefined) => {
-		const inner = (bracketed ?? paren ?? "").trim();
-		if (!inner) return block;
-		if (inner.split(/\s+/).length > CUE_MAX_WORDS) return block;
-		const lower = inner.toLowerCase();
-		const looksLikeCue =
-			CUE_WORD.test(lower) ||
-			// Bracketed uppercase is whisper's cue style, but only when there are letters
-			// in it: [1, 2, 3] is a list, and (TODO) is dictation.
-			(bracketed !== undefined && /[A-Z]/.test(inner) && inner === inner.toUpperCase());
-		return looksLikeCue ? " " : block;
-	});
+	return text.replace(
+		CUE_BLOCK,
+		(
+			block: string,
+			bracketed: string | undefined,
+			paren: string | undefined,
+			corner: string | undefined,
+			fullWidth: string | undefined,
+		) => {
+			const inner = (bracketed ?? paren ?? corner ?? fullWidth ?? "").trim();
+			if (!inner) return block;
+			if (inner.split(/\s+/).length > CUE_MAX_WORDS) return block;
+			const lower = inner.toLowerCase();
+			const looksLikeCue =
+				CUE_WORD.test(lower) ||
+				CJK_CUE.test(inner) ||
+				// Bracketed uppercase is whisper's cue style, but only when there are letters
+				// in it: [1, 2, 3] is a list, and (TODO) is dictation.
+				((bracketed !== undefined || corner !== undefined) && /[A-Z]/.test(inner) && inner === inner.toUpperCase());
+			return looksLikeCue ? " " : block;
+		},
+	);
 }
 
 export function cleanedTranscript(raw: string): string {
@@ -707,6 +749,214 @@ export function cleanedTranscript(raw: string): string {
 		.trim();
 	return /[\p{L}\p{N}]/u.test(text) ? text : "";
 }
+
+// ---------------------------------------------------------------------------
+// Qwen3-ASR sidecar — one warm process per session
+//
+// The model takes 2-3s to load and pays another second compiling its MLX graph,
+// so transcribing by spawning a process per clip would put that on every sentence
+// you dictate. Instead a long-lived Python process holds the model and answers
+// newline-delimited JSON, the same shape kokoro/sidecar.py uses for speech.
+// ---------------------------------------------------------------------------
+
+interface QwenReply {
+	id?: number;
+	ok?: boolean;
+	ready?: boolean;
+	load_ms?: number;
+	warm_ms?: number;
+	text?: string;
+	language?: string;
+	ms?: number;
+	err?: string;
+	fatal?: string;
+}
+
+let qwenChild: ChildProcessWithoutNullStreams | undefined;
+let qwenBuffer = "";
+let qwenSeq = 0;
+/** Model directory the live sidecar was started with; a change means a respawn. */
+let qwenModel: string | undefined;
+const qwenWaiting = new Map<
+	number,
+	{ resolve: (reply: QwenReply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+>();
+let qwenWarming: { resolve: () => void; reject: (error: Error) => void } | undefined;
+
+/**
+ * Is the Qwen backend installed? Everything it needs is under one directory, so
+ * this is three stats rather than a PATH lookup.
+ */
+export function qwenAvailable(model = DEFAULT_MODELS.qwen): boolean {
+	try {
+		for (const path of [QWEN_PY, QWEN_SIDECAR]) if (!statSync(path).isFile()) return false;
+		const dir = qwenModelDir(model);
+		return statSync(join(dir, "model.safetensors")).isFile() && statSync(join(dir, "config.json")).isFile();
+	} catch {
+		return false;
+	}
+}
+
+const qwenSettleAll = (error: Error) => {
+	const warming = qwenWarming;
+	qwenWarming = undefined;
+	warming?.reject(error);
+	for (const [, entry] of qwenWaiting) {
+		clearTimeout(entry.timer);
+		entry.reject(error);
+	}
+	qwenWaiting.clear();
+};
+
+const qwenHandle = (line: string) => {
+	if (!line.trim()) return;
+	let reply: QwenReply;
+	try {
+		reply = JSON.parse(line) as QwenReply;
+	} catch {
+		trace("qwen non-json:", line.slice(0, 200));
+		return;
+	}
+	if (reply.ready || reply.fatal) {
+		const warming = qwenWarming;
+		qwenWarming = undefined;
+		if (reply.fatal) warming?.reject(new Error(reply.fatal));
+		else warming?.resolve();
+		return;
+	}
+	const entry = reply.id === undefined ? undefined : qwenWaiting.get(reply.id);
+	if (!entry) return; // a reply for a clip we already gave up on
+	qwenWaiting.delete(reply.id!);
+	clearTimeout(entry.timer);
+	if (reply.ok) entry.resolve(reply);
+	else entry.reject(new Error(reply.err ?? "qwen transcription failed"));
+};
+
+const qwenStop = () => {
+	qwenSettleAll(new Error("qwen sidecar stopped"));
+	const child = qwenChild;
+	qwenChild = undefined;
+	qwenModel = undefined;
+	qwenBuffer = "";
+	if (!child) return;
+	try {
+		child.stdin.end();
+	} catch {
+		/* already gone */
+	}
+	child.kill();
+};
+
+/** Start the sidecar for `model`, or reuse the one already holding it. */
+const qwenEnsure = (model: string): ChildProcessWithoutNullStreams => {
+	const dir = qwenModelDir(model);
+	if (qwenChild && !qwenChild.killed && qwenModel === dir) return qwenChild;
+	if (qwenChild) qwenStop();
+	trace("starting qwen sidecar", { py: QWEN_PY, dir });
+	const child = spawn(QWEN_PY, [QWEN_SIDECAR], {
+		stdio: ["pipe", "pipe", "pipe"],
+		env: { ...process.env, QWEN_MODEL_DIR: dir },
+	});
+	qwenBuffer = "";
+	child.stdout.setEncoding("utf8");
+	child.stdout.on("data", (chunk: string) => {
+		qwenBuffer += chunk;
+		for (;;) {
+			const nl = qwenBuffer.indexOf("\n");
+			if (nl < 0) break;
+			const line = qwenBuffer.slice(0, nl);
+			qwenBuffer = qwenBuffer.slice(nl + 1);
+			qwenHandle(line);
+		}
+	});
+	child.stderr.setEncoding("utf8");
+	child.stderr.on("data", (chunk: string) => trace("qwen stderr:", chunk.trim().slice(0, 300)));
+	child.on("exit", (code) => {
+		if (qwenChild === child) {
+			qwenChild = undefined;
+			qwenModel = undefined;
+		}
+		qwenSettleAll(new Error(`qwen sidecar exited (${code})`));
+	});
+	child.on("error", (error) => {
+		if (qwenChild === child) {
+			qwenChild = undefined;
+			qwenModel = undefined;
+		}
+		qwenSettleAll(new Error(`qwen sidecar error: ${error.message}`));
+	});
+	qwenChild = child;
+	qwenModel = dir;
+	return child;
+};
+
+/** Load the weights and compile the graph ahead of the first clip. */
+export const qwenWarmup = async (model: string, timeoutMs = 180_000): Promise<void> => {
+	const child = qwenEnsure(model);
+	const started = Date.now();
+	await new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(() => {
+			if (qwenWarming) qwenWarming = undefined;
+			reject(new Error("qwen warmup timed out"));
+		}, timeoutMs);
+		qwenWarming = {
+			resolve: () => {
+				clearTimeout(timer);
+				resolve();
+			},
+			reject: (error) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+		};
+		child.stdin.write(`${JSON.stringify({ cmd: "warmup" })}\n`);
+	});
+	trace("qwen warm", { ms: Date.now() - started });
+};
+
+/**
+ * Transcribe one clip. `language` is deliberately left undefined unless the user
+ * pinned PI_VOICE_LANG: naming a language makes the model worse on code-switched
+ * audio, which is the whole reason to use this backend.
+ */
+export const qwenTranscribe = (
+	model: string,
+	audio: string,
+	signal: AbortSignal | undefined,
+	timeoutMs = 180_000,
+): Promise<QwenReply> => {
+	const child = qwenEnsure(model);
+	const id = ++qwenSeq;
+	return new Promise<QwenReply>((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(new Error("aborted"));
+			return;
+		}
+		const timer = setTimeout(() => {
+			qwenWaiting.delete(id);
+			reject(new Error("qwen timed out"));
+		}, timeoutMs);
+		const onAbort = () => {
+			qwenWaiting.delete(id);
+			clearTimeout(timer);
+			reject(new Error("aborted"));
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+		qwenWaiting.set(id, {
+			resolve: (reply) => {
+				signal?.removeEventListener("abort", onAbort);
+				resolve(reply);
+			},
+			reject: (error) => {
+				signal?.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+			timer,
+		});
+		const language = env("PI_VOICE_LANG");
+		child.stdin.write(`${JSON.stringify({ id, audio, language })}\n`);
+	});
+};
 
 async function transcribe(pi: ExtensionAPI, backend: Backend, wavFile: string, signal?: AbortSignal): Promise<string> {
 	if (backend.kind === "parakeet") {
@@ -731,6 +981,13 @@ async function transcribe(pi: ExtensionAPI, backend: Backend, wavFile: string, s
 		);
 		if (result.code !== 0) throw new Error(`whisper failed (exit ${result.code}): ${result.stderr.trim().slice(0, 400)}`);
 		return result.stdout;
+	}
+
+	if (backend.kind === "qwen") {
+		// Auto-detection inside the sidecar: Qwen wants no language hint on mixed audio.
+		const reply = await qwenTranscribe(backend.model, wavFile, signal);
+		trace("qwen done", { language: reply.language, seconds: reply.ms });
+		return reply.text ?? "";
 	}
 
 	if (backend.kind === "mlx") {
@@ -1383,6 +1640,7 @@ export default function (pi: ExtensionAPI) {
 			const backend = await pickBackend(pi);
 			lines.push(`backend=${backend.kind}`, `model=${backend.model}`);
 			if (backend.kind === "api") lines.push(`endpoint=${new URL(resolveApiTarget()!.base).host}`);
+			if (backend.kind === "qwen") lines.push(`dir=${qwenModelDir(backend.model)}`);
 		} catch (error) {
 			lines.push(`backend=unavailable (${error instanceof Error ? error.message : String(error)})`);
 		}
@@ -1395,6 +1653,9 @@ export default function (pi: ExtensionAPI) {
 		whisper: "whisper-cli",
 		"whisper-cli": "whisper-cli",
 		mlx: "mlx",
+		qwen: "qwen",
+		chinese: "qwen",
+		zh: "qwen",
 		remote: "api",
 		deepinfra: "api",
 		api: "api",
@@ -1402,7 +1663,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("voice-backend", {
-		description: "Switch voice backend: local | whisper | deepinfra | auto | status",
+		description: "Switch voice backend: local | whisper | qwen | deepinfra | auto | status",
 		handler: async (args, ctx) => {
 			const choice = args.trim().toLowerCase();
 			if (!choice || choice === "status") {
@@ -1412,7 +1673,7 @@ export default function (pi: ExtensionAPI) {
 
 			const backend = ALIASES[choice];
 			if (!backend) {
-				ctx.ui.notify(`Voice: unknown choice "${choice}". Use local, whisper, deepinfra, auto, or status`, "warning");
+				ctx.ui.notify(`Voice: unknown choice "${choice}". Use local, whisper, qwen, deepinfra, auto, or status`, "warning");
 				return;
 			}
 
@@ -1439,6 +1700,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			lines.push(
 				`lang=${LANG}`,
+				`qwen=${qwenAvailable(configuredModel() ?? DEFAULT_MODELS.qwen) ? `ready (${qwenModelDir(configuredModel() ?? DEFAULT_MODELS.qwen)})` : "not installed (./scripts/setup.sh --qwen)"}`,
 				`enter-enter=${ENTER_STOP ? `on (${DOUBLE_ENTER_MS}ms, editor focused only)` : "off"}`,
 				`submit=${AUTO_SUBMIT ? "on" : "off"}`,
 			);
@@ -1479,6 +1741,13 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		// Clips from sessions that died mid-dictation are garbage; ours are not.
 		sweepTemps();
+		// Pay the model load and MLX graph compilation now, while the user is still
+		// reading the session, instead of on the first thing they say.
+		if (requestedBackend() === "qwen" && qwenAvailable(configuredModel() ?? DEFAULT_MODELS.qwen)) {
+			void qwenWarmup(configuredModel() ?? DEFAULT_MODELS.qwen).catch((error: unknown) => {
+				trace("qwen warmup failed", error instanceof Error ? error.message : String(error));
+			});
+		}
 		// Terminal input listeners and custom editors only exist in the interactive UI.
 		if (ctx.mode !== "tui") return;
 		installEditorProbe(ctx);
@@ -1492,6 +1761,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async (_event, ctx) => {
 		stopTriggerWatch();
 		stopEarbudWatch();
+		qwenStop();
 		unsubscribeInput?.();
 		unsubscribeInput = undefined;
 		releaseMic();

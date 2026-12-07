@@ -7,6 +7,7 @@
 #   ./scripts/setup.sh --dry-run        report what is present / missing, change nothing
 #   ./scripts/setup.sh --whisper small.en
 #   ./scripts/setup.sh --api-only       skip local models, just check for an API key
+#   ./scripts/setup.sh --qwen           add the Chinese-capable Qwen3-ASR backend (~1.6 GB)
 #   ./scripts/setup.sh --help           this message
 #
 # Everything is local: no account, no telemetry, no audio leaves the machine unless
@@ -21,6 +22,9 @@ PYTHON="${PYTHON:-python3}"
 # Pin for reproducible installs: KOKORO_PKG="kokoro-onnx==0.4.9" ./scripts/setup.sh
 KOKORO_PKG="${KOKORO_PKG:-kokoro-onnx}"
 WHISPER_MODEL="base.en"
+QWEN=0
+QWEN_DIR="${PI_VOICE_QWEN_DIR:-$HOME/.pi/voice-qwen}"
+QWEN_MODEL_NAME="Qwen3-ASR-0.6B-bf16"
 ASSUME_YES=0
 DRY_RUN=0
 API_ONLY=0
@@ -31,6 +35,7 @@ while [ $# -gt 0 ]; do
     --dry-run|-n) DRY_RUN=1 ;;
     --api-only) API_ONLY=1 ;;
     --whisper) shift; WHISPER_MODEL="${1:-base.en}" ;;
+    --qwen) QWEN=1 ;;
     -h|--help)
       sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0 ;;
@@ -207,6 +212,73 @@ if [ "$DRY_RUN" = 1 ] || [ "$VENV_OK" = 1 ]; then
   else
     miss "sidecar.py missing or out of date"
     run cp "$REPO/kokoro/sidecar.py" "$KOKORO_DIR/sidecar.py"
+  fi
+fi
+
+# ------------------------------------------------------------------ qwen -----
+# Optional: Qwen3-ASR understands Chinese (30 languages, 22 Chinese dialects,
+# mixed-language audio) where the whisper models above need a language hint.
+step "Chinese transcription (Qwen3-ASR, optional)"
+if [ "$QWEN" != 1 ] && [ ! -d "$QWEN_DIR" ]; then
+  printf '    \033[2mskipped — add --qwen to install the Chinese-capable backend (~1.6 GB)\033[0m\n'
+else
+  QWEN_VENV_OK=0
+  [ -x "$QWEN_DIR/bin/python" ] && QWEN_VENV_OK=1
+  if [ "$QWEN_VENV_OK" = 1 ]; then
+    ok "python venv $QWEN_DIR"
+  else
+    miss "no python venv at $QWEN_DIR"
+    MISSING=$((MISSING + 1))
+    if confirm "    create it and install qwen3-asr-mlx (~40 MB of wheels)?"; then
+      if [ "$DRY_RUN" = 1 ]; then
+        run "uv venv --python 3.12" "$QWEN_DIR"
+      elif command -v uv >/dev/null 2>&1; then
+        run uv venv --python 3.12 "$QWEN_DIR" \
+          && run env VIRTUAL_ENV="$QWEN_DIR" uv pip install --python "$QWEN_DIR/bin/python" qwen3-asr-mlx \
+          && QWEN_VENV_OK=1 || { miss "install failed"; NEED_HELP=1; }
+      else
+        run "$PYTHON" -m venv "$QWEN_DIR" \
+          && run "$QWEN_DIR/bin/python" -m pip install --quiet --upgrade pip \
+          && run "$QWEN_DIR/bin/python" -m pip install --quiet qwen3-asr-mlx \
+          && QWEN_VENV_OK=1 || { miss "install failed"; NEED_HELP=1; }
+      fi
+    fi
+  fi
+
+  fetch_qwen() { # file expected-bytes
+    local file="$1" want="$2" path="$QWEN_DIR/models/$QWEN_MODEL_NAME/$1" have
+    have="$(size_of "$path")"
+    if [ "$have" = "$want" ]; then
+      ok "$file ($(human "$have"))"
+      return 0
+    fi
+    miss "$file — need $(human "$want")"
+    MISSING=$((MISSING + 1))
+    if confirm "    download $file ($(human "$want"))?"; then
+      run mkdir -p "$QWEN_DIR/models/$QWEN_MODEL_NAME"
+      if [ "$DRY_RUN" = 0 ]; then
+        # ModelScope, not Hugging Face: the Hub serves these at well under 1 KB/s
+        # on some networks while ModelScope mirrors the same conversion at ~6 MB/s.
+        curl --proto "=https" --tlsv1.2 --retry 3 -L --fail --progress-bar -C - -o "$path" \
+          "https://modelscope.cn/models/mlx-community/$QWEN_MODEL_NAME/resolve/master/$file" \
+          && ok "$file downloaded" || { miss "$file download failed"; NEED_HELP=1; }
+      fi
+    fi
+  }
+
+  if [ "$DRY_RUN" = 1 ] || [ "$QWEN_VENV_OK" = 1 ]; then
+    fetch_qwen model.safetensors 1564921888
+    fetch_qwen config.json 6982
+    fetch_qwen vocab.json 2776833
+    fetch_qwen merges.txt 1671853
+    fetch_qwen tokenizer_config.json 12487
+    fetch_qwen model.safetensors.index.json 44231
+    if cmp -s "$REPO/qwen/sidecar.py" "$QWEN_DIR/sidecar.py"; then
+      ok "sidecar.py up to date"
+    else
+      miss "sidecar.py missing or out of date"
+      run cp "$REPO/qwen/sidecar.py" "$QWEN_DIR/sidecar.py"
+    fi
   fi
 fi
 
