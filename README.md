@@ -35,7 +35,7 @@ pi install ~/pi-voice
 
 ### The setup script
 
-Idempotent, HTTPS-only, and it asks before every large download. It installs ffmpeg, a whisper.cpp binary plus ggml model (skipped when mlx-whisper or an API key is available), a Kokoro venv with its two model files, then copies the sidecar and cue wavs into place. It exits **1** when something still needs attention, so a bootstrap can detect it.
+Idempotent, HTTPS-only, and it asks before every large download. It installs ffmpeg, a whisper.cpp binary plus ggml model (skipped when an API key is available), a Kokoro venv with its two model files, then copies the sidecar and cue wavs into place. It exits **1** when something still needs attention, so a bootstrap can detect it.
 
 | command | what it does |
 |---|---|
@@ -65,7 +65,7 @@ A headset tap sends the transcript straight to the model, since you cannot see a
 |---|---|
 | `/voice` | toggle recording |
 | `/voice-doctor` | resolved backend, model, mic, and which tab would answer a tap |
-| `/voice-backend [local\|whisper\|api\|auto]` | show or choose the transcriber; persists |
+| `/voice-backend [local\|whisper\|api-deepinfra\|auto]` | show or choose the transcriber; persists |
 | `/speak [on\|off]` | toggle or set read-aloud |
 | `/speak status` | voice, rate, language, engine, stop key |
 | `/speak stop` | stop playback now |
@@ -87,7 +87,7 @@ Everything is environment variables; every one is documented in the header of th
 | `PI_VOICE_MIN_DB` | `-40` | silence gate in dBFS — clips quieter than this are never transcribed |
 | `PI_VOICE_CUE_DELAY_MS` | `1000` | how long capture runs before "listening" is spoken; raise it on slow devices |
 | `PI_VOICE_EARBUD` | on | `0` disables the headset watcher |
-| `PI_VOICE_BACKEND` | `auto` | `whisper-cli`, `parakeet`, `mlx`, `qwen`, or `api` (needs `PI_VOICE_API_KEY`) |
+| `PI_VOICE_BACKEND` | `auto` | `whisper-cli`, `qwen`, or `api-deepinfra` (needs `PI_VOICE_API_KEY`) |
 | `PI_VOICE_LANG` | `en` | language hint for whisper and the API; the Qwen backend ignores it and detects per clip, which is what mixed Chinese/English needs |
 | `PI_VOICE_QWEN_DIR` | `~/.pi/voice-qwen` | venv, sidecar and weights for the Qwen backend |
 | `PI_SPEAK_VOICE` | `am_michael` | TTS voice, e.g. `af_heart`, `bm_george` |

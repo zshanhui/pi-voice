@@ -3,7 +3,7 @@
  *
  * On an empty editor, press Enter twice to start recording; Enter again stops it
  * and inserts the transcript. While transcribing, Enter cancels. Escape discards
- * the clip. The recording is transcribed locally (whisper.cpp / mlx-whisper) or
+ * the clip. The recording is transcribed locally (whisper.cpp) or
  * through an OpenAI-compatible `/audio/transcriptions` endpoint, then pasted
  * into the editor (or sent as a user message with PI_VOICE_SUBMIT=1).
  *
@@ -20,12 +20,12 @@
  *
  * Commands:
  *   /voice          toggle recording (fallback when the Enter gesture is disabled)
- *   /voice-backend  switch backend: local (parakeet) | whisper | qwen | deepinfra | auto | status
+ *   /voice-backend  switch backend: whisper | qwen | api-deepinfra | auto | status
  *   /voice-doctor   print resolved backend, model, mic
  *
  * Backend selection precedence: PI_VOICE_BACKEND env → `<agent dir>/voice-input.json`
  * (written by `/voice-backend`) → "auto". `auto` prefers whisper.cpp, then
- * Parakeet, then mlx-whisper, then the HTTP API; Qwen is never picked automatically,
+ * the HTTP API; Qwen is never picked automatically,
  * because it costs ~2 GB of memory and is for people who asked for Chinese.
  *
  * Keys while recording or transcribing:
@@ -40,7 +40,7 @@
  * keeps Enter for itself, so those menus stay usable.
  *
  * Environment:
- *   PI_VOICE_BACKEND   auto | parakeet | whisper-cli | mlx | qwen | api, default auto
+ *   PI_VOICE_BACKEND   auto | whisper-cli | qwen | api-deepinfra, default auto
  *   PI_VOICE_MODEL     model path/id for the selected backend
  *   PI_VOICE_LANG      language code, default "en" (Qwen detects it when unset)
  *   PI_VOICE_QWEN_DIR  venv, sidecar and weights for the Qwen backend,
@@ -125,14 +125,17 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	CustomEditor,
 	getAgentDir,
 	type ExecResult,
 	type ExtensionAPI,
 	type ExtensionContext,
+	type ReadonlyFooterDataProvider,
+	type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey } from "@earendil-works/pi-tui";
+import { matchesKey, truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 import { PROMPT_PREFIX, REPLY_STYLE, VOICE_TAG, voicePrompt } from "./lib/voice-prompt.ts";
 
 export { REPLY_STYLE, VOICE_TAG, voicePrompt };
@@ -404,7 +407,7 @@ function sweepTemps(): void {
 
 /**
  * Persisted overrides written by `/voice-backend`. Environment variables still
- * win, so a one-off `PI_VOICE_BACKEND=api pi` does not fight the saved choice.
+ * win, so a one-off `PI_VOICE_BACKEND=api-deepinfra pi` does not fight the saved choice.
  */
 interface VoiceConfig {
 	backend?: string;
@@ -444,7 +447,7 @@ function configuredModel(): string | undefined {
 	return env("PI_VOICE_MODEL") ?? readConfig().model;
 }
 
-type BackendKind = "parakeet" | "whisper-cli" | "mlx" | "qwen" | "api";
+type BackendKind = "whisper-cli" | "qwen" | "api-deepinfra";
 
 interface Backend {
 	kind: BackendKind;
@@ -453,12 +456,22 @@ interface Backend {
 }
 
 const DEFAULT_MODELS: Record<BackendKind, string> = {
-	parakeet: "ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
 	"whisper-cli": "ggml-base.en.bin",
-	mlx: "mlx-community/whisper-large-v3-turbo",
 	qwen: "Qwen3-ASR-0.6B-bf16",
-	api: "whisper-1",
+	"api-deepinfra": "openai/whisper-large-v3-turbo",
 };
+
+/**
+ * Compact backend+model label for the footer line: the kind plus the model
+ * with its packaging noise stripped (ggml-…bin for whisper.cpp weights, -bf16
+ * for the MLX export).
+ */
+function voiceFooterLabel(backend: Backend): string {
+	let model = backend.model;
+	if (backend.kind === "whisper-cli") model = model.replace(/^ggml-/, "").replace(/\.bin$/, "");
+	else if (backend.kind === "qwen") model = model.replace(/-bf16$/, "");
+	return `${backend.kind} · ${model}`;
+}
 
 interface ApiTarget {
 	key: string;
@@ -477,7 +490,7 @@ function resolveApiTarget(): ApiTarget | undefined {
 	const openai = env("OPENAI_API_KEY");
 	const deepinfra = env("DEEPINFRA_API_KEY");
 
-	if (explicit) return { key: explicit, base: base ?? "https://api.openai.com/v1", model: model ?? DEFAULT_MODELS.api };
+	if (explicit) return { key: explicit, base: base ?? "https://api.openai.com/v1", model: model ?? DEFAULT_MODELS["api-deepinfra"] };
 	if (openai) return { key: openai, base: base ?? "https://api.openai.com/v1", model: model ?? "whisper-1" };
 	if (deepinfra) {
 		// whisper-large-v3-turbo measured ~2.5x realtime; large-v3 ~1.3x on the same clip.
@@ -493,15 +506,6 @@ const MODEL_SEARCH_PATHS = [
 	"/opt/homebrew/share/whisper-cpp/models",
 	"/usr/local/share/whisper-cpp/models",
 	"/usr/share/whisper-cpp/models",
-];
-
-/** ggml Parakeet builds, most preferred first (accuracy, then size). */
-const PARAKEET_MODEL_FILES = [
-	"ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
-	"ggml-parakeet-tdt-0.6b-v3.bin",
-	"ggml-parakeet-tdt-0.6b-v3-f16.bin",
-	"ggml-parakeet-tdt-0.6b-v3-q4_k.bin",
-	"ggml-parakeet-tdt-0.6b-v3-q4_0.bin",
 ];
 
 function findModel(files: string[]): string | undefined {
@@ -539,14 +543,11 @@ async function which(pi: ExtensionAPI, names: string[]): Promise<Map<string, str
 
 async function pickBackend(pi: ExtensionAPI): Promise<Backend> {
 	const requested = requestedBackend();
-	const tools = await which(pi, ["parakeet-cli", "whisper-cli", "whisper-cpp", "whisper", "mlx_whisper"]);
+	const tools = await which(pi, ["whisper-cli", "whisper-cpp", "whisper"]);
 	const explicitModel = configuredModel();
 
-	// PI_VOICE_MODEL is shared, so route it to the family its filename names.
-	const explicitIsParakeet = explicitModel ? /parakeet/i.test(explicitModel) : false;
 	const localWhisper = ["whisper-cli", "whisper-cpp", "whisper"].find((name) => tools.has(name));
-	const parakeetModel = explicitIsParakeet ? explicitModel : findModel(PARAKEET_MODEL_FILES);
-	const localModel = explicitModel && !explicitIsParakeet ? explicitModel : findModel([DEFAULT_MODELS["whisper-cli"]]);
+	const localModel = explicitModel ?? findModel([DEFAULT_MODELS["whisper-cli"]]);
 	const apiTarget = resolveApiTarget();
 
 	// In auto mode a half-configured backend is skipped rather than fatal: an
@@ -567,30 +568,16 @@ async function pickBackend(pi: ExtensionAPI): Promise<Backend> {
 			reason: `Qwen3-ASR is not installed (run './scripts/setup.sh --qwen', expects ${QWEN_DIR})`,
 		},
 		{
-			kind: "parakeet",
-			ready: Boolean(tools.has("parakeet-cli") && parakeetModel),
-			resolve: () => ({ kind: "parakeet", model: parakeetModel! }),
-			reason: tools.has("parakeet-cli")
-				? "parakeet-cli is installed but no ggml Parakeet model was found in ~/models (ggml-org/parakeet-GGUF) or PI_VOICE_MODEL"
-				: "no parakeet-cli binary (brew install whisper-cpp)",
-		},
-		{
-			kind: "mlx",
-			ready: tools.has("mlx_whisper"),
-			resolve: () => ({ kind: "mlx", model: explicitModel ?? DEFAULT_MODELS.mlx }),
-			reason: "no mlx_whisper (pip install mlx-whisper)",
-		},
-		{
-			kind: "api",
+			kind: "api-deepinfra",
 			ready: Boolean(apiTarget),
-			resolve: () => ({ kind: "api", model: apiTarget!.model }),
+			resolve: () => ({ kind: "api-deepinfra", model: apiTarget!.model }),
 			reason: "no API key (set PI_VOICE_API_KEY, OPENAI_API_KEY, or DEEPINFRA_API_KEY)",
 		},
 	];
 
 	const usable = requested === "auto" ? candidates : candidates.filter((candidate) => candidate.kind === requested);
 	if (usable.length === 0) {
-		throw new Error(`Unknown PI_VOICE_BACKEND "${requested}". Use auto, parakeet, whisper-cli, mlx, qwen, or api`);
+		throw new Error(`Unknown PI_VOICE_BACKEND "${requested}". Use auto, whisper-cli, qwen, or api-deepinfra`);
 	}
 	const chosen = usable.find((candidate) => candidate.ready);
 	if (chosen) return chosen.resolve();
@@ -968,16 +955,6 @@ export const qwenTranscribe = (
 };
 
 async function transcribe(pi: ExtensionAPI, backend: Backend, wavFile: string, signal?: AbortSignal): Promise<string> {
-	if (backend.kind === "parakeet") {
-		// A transducer over 25 European languages: no language flag, no decode loop.
-		const result = await pi.exec("parakeet-cli", ["-m", backend.model, "-f", wavFile, "-np"], {
-			timeout: 180_000,
-			signal,
-		});
-		if (result.code !== 0) throw new Error(`parakeet-cli failed (exit ${result.code}): ${result.stderr.trim().slice(0, 400)}`);
-		return result.stdout;
-	}
-
 	if (backend.kind === "whisper-cli") {
 		const bin = ["whisper-cli", "whisper-cpp", "whisper"];
 		const tools = await which(pi, bin);
@@ -997,27 +974,6 @@ async function transcribe(pi: ExtensionAPI, backend: Backend, wavFile: string, s
 		const reply = await qwenTranscribe(backend.model, wavFile, signal);
 		trace("qwen done", { language: reply.language, seconds: reply.ms });
 		return reply.text ?? "";
-	}
-
-	if (backend.kind === "mlx") {
-		const outDir = join(tmpdir(), `pi-voice-mlx-${process.pid}-${Date.now()}`);
-		try {
-			mkdirSync(outDir, { recursive: true, mode: 0o700 });
-		} catch {
-			/* mlx_whisper creates it when we cannot */
-		}
-		const result = await pi.exec(
-			"mlx_whisper",
-			[wavFile, "--model", backend.model, "--language", LANG, "--output-format", "txt", "--output-dir", outDir],
-			{ timeout: 180_000, signal },
-		);
-		if (result.code !== 0) throw new Error(`mlx_whisper failed (exit ${result.code}): ${result.stderr.trim().slice(0, 400)}`);
-		const textFile = join(outDir, wavFile.split("/").pop()!.replace(/\.wav$/, ".txt"));
-		try {
-			return readFileSync(textFile, "utf8");
-		} finally {
-			rmSync(outDir, { recursive: true, force: true });
-		}
 	}
 
 	// OpenAI-compatible /audio/transcriptions endpoint.
@@ -1082,6 +1038,131 @@ export default function (pi: ExtensionAPI) {
 	let voiceDraft = "";
 	let hintTimer: ReturnType<typeof setTimeout> | undefined;
 	let hintActive = false;
+
+	// -----------------------------------------------------------------------
+	// Footer line: current voice backend and model, right-aligned on its own
+	// line directly above the built-in stats line (whose right side shows the
+	// model name). The line appears once a backend resolves and follows
+	// /voice-backend switches.
+	// -----------------------------------------------------------------------
+	let footerVoice: string | undefined;
+	let footerTui: TUI | undefined;
+
+	const rememberBackend = (backend: Backend) => {
+		const label = voiceFooterLabel(backend);
+		if (footerVoice === label) return;
+		footerVoice = label;
+		footerTui?.requestRender();
+	};
+
+	const rememberBackendUnavailable = () => {
+		if (footerVoice === "voice: unavailable") return;
+		footerVoice = "voice: unavailable";
+		footerTui?.requestRender();
+	};
+
+	/** pickBackend, plus keeps the footer line in sync with what was picked. */
+	const resolveBackend = async (): Promise<Backend> => {
+		try {
+			const backend = await pickBackend(pi);
+			rememberBackend(backend);
+			return backend;
+		} catch (error) {
+			rememberBackendUnavailable();
+			throw error;
+		}
+	};
+
+	const installVoiceFooter = (ctx: ExtensionContext) => {
+		if (ctx.mode !== "tui" || !ctx.hasUI) return;
+		ctx.ui.setFooter((tui, theme: Theme, footerData: ReadonlyFooterDataProvider) => {
+			footerTui = tui;
+			const unsub = footerData.onBranchChange(() => tui.requestRender());
+			return {
+				dispose: () => {
+					footerTui = undefined;
+					unsub();
+				},
+				invalidate() {},
+				render(width: number): string[] {
+					const lines: string[] = [];
+
+					// Line 1: working directory on the left (home abbreviated, built-in
+					// footer style), voice backend+model right-aligned on the same line —
+					// directly above the model name on the stats line.
+					const home = homedir();
+					const cwd = ctx.cwd.startsWith(home) ? `~${ctx.cwd.slice(home.length)}` : ctx.cwd;
+					let firstLine = theme.fg("dim", cwd);
+					if (footerVoice) {
+						const label = theme.fg("dim", footerVoice);
+						const labelWidth = visibleWidth(footerVoice);
+						const cwdWidth = visibleWidth(cwd);
+						if (cwdWidth + 2 + labelWidth <= width) {
+							firstLine += " ".repeat(width - cwdWidth - labelWidth) + label;
+						} else {
+							// Not enough room for both: shrink the directory, then drop
+							// the voice label entirely rather than overlap it.
+							const trimmed = truncateToWidth(cwd, width - labelWidth - 2, "...");
+							if (visibleWidth(trimmed) + 2 + labelWidth <= width) {
+								firstLine = theme.fg("dim", trimmed) + " ".repeat(width - visibleWidth(trimmed) - labelWidth) + label;
+							}
+						}
+					}
+					lines.push(truncateToWidth(firstLine, width));
+
+					// Line 3: token stats left, model name right — a trimmed copy of
+					// the built-in footer's stats line (no git/provider/xp extras).
+					let input = 0;
+					let output = 0;
+					let cost = 0;
+					for (const entry of ctx.sessionManager.getBranch()) {
+						if (entry.type !== "message") continue;
+						const message = (entry as { message?: { role?: string } }).message;
+						if (message?.role !== "assistant") continue;
+						const usage = (message as AssistantMessage).usage;
+						if (!usage) continue;
+						input += usage.input;
+						output += usage.output;
+						cost += usage.cost?.total ?? 0;
+					}
+					const fmt = (n: number) => (n < 1000 ? `${n}` : `${(n / 1000).toFixed(1)}k`);
+					const statsParts = [`↑${fmt(input)}`, `↓${fmt(output)}`, `$${cost.toFixed(3)}`];
+					const usageNow = ctx.getContextUsage();
+					if (usageNow?.percent != null) {
+						const percent = `${Math.round(usageNow.percent)}%`;
+						statsParts.push(usageNow.percent >= 80 ? theme.fg("warning", percent) : percent);
+					}
+					let statsLeft = statsParts.join(" ");
+					const statsLeftWidth = visibleWidth(statsLeft);
+					if (statsLeftWidth > width) statsLeft = truncateToWidth(statsLeft, width, "...");
+
+					const minPadding = 2;
+					let rightSide = ctx.model?.id || "no-model";
+					if (ctx.model?.reasoning) {
+						const level = ctx.thinkingLevel || "off";
+						rightSide += ` • ${level === "off" ? "thinking off" : level}`;
+					}
+					const availableForRight = width - visibleWidth(statsLeft) - minPadding;
+					if (visibleWidth(rightSide) > availableForRight) {
+						rightSide = truncateToWidth(rightSide, Math.max(0, availableForRight), "...");
+					}
+					const pad = " ".repeat(Math.max(0, width - visibleWidth(statsLeft) - visibleWidth(rightSide)));
+					const statsLine = statsLeft + pad + rightSide;
+					// Dim each half separately so a colored context % inside statsLeft
+					// keeps its own color (same trick the built-in footer uses).
+					lines.push(theme.fg("dim", statsLeft) + theme.fg("dim", statsLine.slice(statsLeft.length)));
+
+					// Line 4: extension statuses (recording/transcribing indicators).
+					const statuses = footerData.getExtensionStatuses();
+					if (statuses.size > 0) {
+						const statusLine = Array.from(statuses.values()).join(" ");
+						lines.push(truncateToWidth(statusLine, width, theme.fg("dim", "...")));
+					}
+					return lines;
+				},
+			};
+		});
+	};
 
 	const clearHint = (ctx?: ExtensionContext) => {
 		if (hintTimer !== undefined) {
@@ -1175,7 +1256,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			trace("picked backend");
-			const backend = await pickBackend(pi);
+			const backend = await resolveBackend();
 			let text = cleanedTranscript(await transcribe(pi, backend, current.file, controller.signal));
 			// If the trim left a sliver of the cue, whisper opens the transcript with
 			// "Listening." — that is the cue, never something the user said.
@@ -1230,7 +1311,7 @@ export default function (pi: ExtensionAPI) {
 		starting = true;
 		try {
 			// Fail before recording when no backend is usable.
-			await pickBackend(pi);
+			await resolveBackend();
 			const device = await detectInputDevice(pi);
 
 			const file = join(tmpdir(), `pi-voice-${process.pid}-${Date.now()}.wav`);
@@ -1674,7 +1755,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const backend = await pickBackend(pi);
 			lines.push(`backend=${backend.kind}`, `model=${backend.model}`);
-			if (backend.kind === "api") lines.push(`endpoint=${new URL(resolveApiTarget()!.base).host}`);
+			if (backend.kind === "api-deepinfra") lines.push(`endpoint=${new URL(resolveApiTarget()!.base).host}`);
 			if (backend.kind === "qwen") lines.push(`dir=${qwenModelDir(backend.model)}`);
 		} catch (error) {
 			lines.push(`backend=unavailable (${error instanceof Error ? error.message : String(error)})`);
@@ -1683,22 +1764,20 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const ALIASES: Record<string, string> = {
-		local: "parakeet",
-		parakeet: "parakeet",
+		local: "whisper-cli",
 		whisper: "whisper-cli",
 		"whisper-cli": "whisper-cli",
-		mlx: "mlx",
 		qwen: "qwen",
 		chinese: "qwen",
 		zh: "qwen",
-		remote: "api",
-		deepinfra: "api",
-		api: "api",
+		remote: "api-deepinfra",
+		deepinfra: "api-deepinfra",
+		api: "api-deepinfra",
 		auto: "auto",
 	};
 
 	pi.registerCommand("voice-backend", {
-		description: "Switch voice backend: local | whisper | qwen | deepinfra | auto | status",
+		description: "Switch voice backend: local | whisper | qwen | api-deepinfra | auto | status",
 		handler: async (args, ctx) => {
 			const choice = args.trim().toLowerCase();
 			if (!choice || choice === "status") {
@@ -1708,12 +1787,12 @@ export default function (pi: ExtensionAPI) {
 
 			const backend = ALIASES[choice];
 			if (!backend) {
-				ctx.ui.notify(`Voice: unknown choice "${choice}". Use local, whisper, qwen, deepinfra, auto, or status`, "warning");
+				ctx.ui.notify(`Voice: unknown choice "${choice}". Use local, whisper, qwen, api-deepinfra, auto, or status`, "warning");
 				return;
 			}
 
 			writeConfig({ backend: backend === "auto" ? undefined : backend });
-			const label = backend === "api" ? "deepinfra" : backend;
+			const label = backend;
 			const report = await describe();
 			if (backendSource() === "env") {
 				ctx.ui.notify(`Voice: saved ${label}, but PI_VOICE_BACKEND overrides it — ${report}`, "warning");
@@ -1721,6 +1800,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			const usable = !report.includes("backend=unavailable");
 			ctx.ui.notify(`Voice: switched to ${label} — ${report}`, usable ? "info" : "warning");
+			// Keep the footer line in step with the new setting.
+			void resolveBackend().catch(() => {});
 		},
 	});
 
@@ -1785,6 +1866,10 @@ export default function (pi: ExtensionAPI) {
 		}
 		// Terminal input listeners and custom editors only exist in the interactive UI.
 		if (ctx.mode !== "tui") return;
+		installVoiceFooter(ctx);
+		void resolveBackend().catch((error: unknown) => {
+			trace("eager backend resolve failed", error instanceof Error ? error.message : String(error));
+		});
 		installEditorProbe(ctx);
 		unsubscribeInput?.();
 		unsubscribeInput = ctx.ui.onTerminalInput((data) => handleTerminalKey(data, ctx));

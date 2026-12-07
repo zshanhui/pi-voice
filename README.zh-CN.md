@@ -35,7 +35,7 @@ pi install ~/pi-voice
 
 ### 安装脚本
 
-幂等、只走 HTTPS，每次大文件下载前都会先询问。它安装 ffmpeg、whisper.cpp 可执行文件加 ggml 模型（有 mlx-whisper 或 API key 时跳过）、带两个模型文件的 Kokoro 虚拟环境，最后把 sidecar 和提示音 wav 复制到位。如果仍有需要处理的事项，它以**退出码 1** 结束，方便引导脚本判断。
+幂等、只走 HTTPS，每次大文件下载前都会先询问。它安装 ffmpeg、whisper.cpp 可执行文件加 ggml 模型（有 API key 时跳过）、带两个模型文件的 Kokoro 虚拟环境，最后把 sidecar 和提示音 wav 复制到位。如果仍有需要处理的事项，它以**退出码 1** 结束，方便引导脚本判断。
 
 | 命令 | 作用 |
 |---|---|
@@ -65,7 +65,7 @@ pi install ~/pi-voice
 |---|---|
 | `/voice` | 切换录音状态 |
 | `/voice-doctor` | 已解析的后端、模型、麦克风，以及哪个标签页会响应点击 |
-| `/voice-backend [local\|whisper\|api\|auto]` | 显示或选择转写后端；会保存 |
+| `/voice-backend [local\|whisper\|api-deepinfra\|auto]` | 显示或选择转写后端；会保存 |
 | `/speak [on\|off]` | 切换或明确设置朗读开关 |
 | `/speak status` | 音色、语速、语言、引擎、停止快捷键 |
 | `/speak stop` | 立刻停止播放 |
@@ -87,7 +87,7 @@ pi install ~/pi-voice
 | `PI_VOICE_MIN_DB` | `-40` | 静音阈值（dBFS）——低于此值的片段不会被转写 |
 | `PI_VOICE_CUE_DELAY_MS` | `1000` | 念出「listening」之前先录音多久；设备慢就调大 |
 | `PI_VOICE_EARBUD` | 开 | 设为 `0` 关闭耳机监听 |
-| `PI_VOICE_BACKEND` | `auto` | `whisper-cli`、`parakeet`、`mlx`、`qwen` 或 `api`（需要 `PI_VOICE_API_KEY`） |
+| `PI_VOICE_BACKEND` | `auto` | `whisper-cli`、`qwen` 或 `api-deepinfra`（需要 `PI_VOICE_API_KEY`） |
 | `PI_VOICE_LANG` | `en` | 给 whisper 和 API 用的语种提示；Qwen 后端不吃这个，它按每一段自动判定——中英混说就靠这个 |
 | `PI_VOICE_QWEN_DIR` | `~/.pi/voice-qwen` | Qwen 后端使用的虚拟环境、sidecar 和模型权重 |
 | `PI_SPEAK_VOICE` | `am_michael` | 朗读音色，例如 `af_heart`、`bm_george` |

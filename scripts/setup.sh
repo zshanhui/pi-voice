@@ -148,14 +148,11 @@ else
         fi
       fi
     fi
-  elif command -v mlx_whisper >/dev/null 2>&1; then
-    ok "mlx-whisper found (its model downloads on first use, ~1.5 GB)"
-    TRANSCRIBE_READY=1
   elif [ -n "${PI_VOICE_API_KEY:-}${OPENAI_API_KEY:-}${DEEPINFRA_API_KEY:-}" ]; then
     ok "no local backend, but an API key is set — transcription will use that endpoint"
     TRANSCRIBE_READY=1
   else
-    miss "no backend: install whisper-cpp (brew), mlx-whisper (pip), or set an API key"
+    miss "no backend: install whisper-cpp (brew) or set an API key"
     NEED_HELP=1
   fi
 fi
