@@ -52,7 +52,7 @@ Where things land: `KOKORO_DIR`, `CUES_DIR`, `PI_VOICE_MODELS_DIR`, `PYTHON`.
 
 | gesture | effect |
 |---|---|
-| tap headset | start recording, tap again to stop and send |
+| tap headset | start recording, tap again to stop and send (listens for `NextTrack` only: `Pause`/`Play` are what every media app emits, so accepting them started dictation unasked — `PI_VOICE_EARBUD_KEYS` re-adds them) |
 | `Enter` `Enter` | start recording from the keyboard (empty editor) |
 | `Enter` while recording | accept and insert the transcript into the editor |
 | `Escape` while recording | discard the clip |

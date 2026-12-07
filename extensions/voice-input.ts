@@ -80,9 +80,9 @@
  *                      mediaremoted for AVRCP commands from bluetoothd, which is
  *                      the only way to see budget-earbud taps (they never become
  *                      media keys). PI_VOICE_EARBUD_KEYS selects which,
- *                      default "NextTrack,Pause,Play" — budget buds emit
- *                      play/pause or next depending on their state, so accept
- *                      all three; any single tap then toggles dictation.
+ *                      default "NextTrack": Play/Pause are emitted by every media
+ *                      app and by macOS itself, so they start dictation unasked;
+ *                      add them back only if your earbuds send nothing else.
  * Hands-free triggers only work while this pi tab is the focused Terminal tab;
  * a background session never reacts. That guard is always on.
  * Spoken cue files live at ~/.pi/voice-cues/{listening,sending}.wav and are
@@ -295,7 +295,16 @@ const trace = (...args: unknown[]) => {
  * `log stream` child would be dead weight in every session.
  */
 const EARBUD_ENABLED = !/^(0|off|false|no)$/i.test((env("PI_VOICE_EARBUD") ?? "").trim());
-const EARBUD_KEYS = (env("PI_VOICE_EARBUD_KEYS") ?? "NextTrack,Pause,Play")
+/**
+ * Which AVRCP commands count as a tap. NextTrack only, deliberately: Play and
+ * Pause are what *every* media app emits when it starts or stops, and macOS sends
+ * them on its own when a headset connects or a track ends, so accepting them made
+ * dictation start unasked — a measured 10 Play commands in 90 minutes with nobody
+ * touching the earbuds. A budget earbud's tap gesture arrives as NextTrack, which
+ * nothing else sends, so it is the only signal that means "the user pressed it".
+ * PI_VOICE_EARBUD_KEYS=Pause,Play puts the noisy ones back.
+ */
+const EARBUD_KEYS = (env("PI_VOICE_EARBUD_KEYS") ?? "NextTrack")
 	.split(",")
 	.map((key) => key.trim())
 	.filter(Boolean);
@@ -1426,6 +1435,31 @@ export default function (pi: ExtensionAPI) {
 	let earbudProcess: ChildProcessWithoutNullStreams | undefined;
 	let lastEarbudTrigger = 0;
 
+	/**
+	 * A `/reload` builds a fresh extension instance in the same process, and the old
+	 * instance's `log stream` child is not guaranteed to have been killed, so one
+	 * orphan per reload used to pile up (three idle pi sessions held three). Kill any
+	 * child of ours running the watcher before starting a new one.
+	 */
+	const reapStaleWatchers = async () => {
+		try {
+			const result = await pi.exec("pgrep", ["-P", String(process.pid), "-f", "com.apple.amp.mediaremote"], {
+				timeout: 5_000,
+			});
+			for (const pid of result.stdout.split("\n").map((line) => Number(line.trim())).filter(Boolean)) {
+				if (pid === earbudProcess?.pid) continue;
+				try {
+					process.kill(pid, "SIGTERM");
+					trace("reaped stale earbud watcher", { pid });
+				} catch {
+					/* already gone */
+				}
+			}
+		} catch {
+			/* pgrep missing or nothing to reap */
+		}
+	};
+
 	const startEarbudWatch = (ctx: ExtensionContext) => {
 		if (!EARBUD_ENABLED || earbudProcess) return;
 		try {
@@ -1455,6 +1489,7 @@ export default function (pi: ExtensionAPI) {
 						const now = Date.now();
 						if (now - lastEarbudTrigger < 600) return;
 						lastEarbudTrigger = now;
+						trace("earbud trigger", { command });
 						void onExternalTrigger(ctx);
 						return;
 					}
@@ -1755,7 +1790,7 @@ export default function (pi: ExtensionAPI) {
 		unsubscribeInput = ctx.ui.onTerminalInput((data) => handleTerminalKey(data, ctx));
 		await readOwnTty();
 		startTriggerWatch(ctx);
-		startEarbudWatch(ctx);
+		void reapStaleWatchers().then(() => startEarbudWatch(ctx));
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
