@@ -4,54 +4,48 @@
 
 Voice for [pi](https://pi.dev): **tap your earbud, talk, and the answer is spoken back.**
 
-Two extensions that make a coding agent usable without looking at the screen — a bluetooth headset tap starts dictation, and the reply is read aloud sentence by sentence while it is still streaming. Typed prompts get silent answers, so the two modes coexist without a switch. Everything runs on your machine: whisper.cpp for speech to text, Kokoro for text to speech. No API key, no account, no audio leaving the box.
+A headset tap starts dictation; the reply is read aloud sentence by sentence while it is still streaming. Typed prompts get silent answers, so both modes coexist without a switch. Everything runs on your machine — whisper.cpp for speech to text, Kokoro for text to speech. No API key, no account, no audio leaving the box.
 
 ```
 tap earbud → "listening" → talk → tap again → transcript sent → reply spoken
 ```
 
-## What you get
+- Dictation without leaving the keyboard: one headset tap, or `Enter` `Enter`.
+- Replies read aloud as they stream, in a voice that fits the topic — news, code, or your session default.
+- Silence never reaches the model: a mute mic, a stray tap, or a whisper hallucination (`[BLANK_AUDIO]`) is dropped before it costs a call.
 
-- **Hands-free dictation** — one headset tap starts and stops recording. Budget earbuds work; their taps arrive as AVRCP commands, not media keys.
-- **Push-to-talk** — no headset? `Enter` `Enter` on an empty editor starts recording, `Enter` stops it.
-- **Spoken replies** — synthesized locally and played while the reply streams. Code fences and tables are skipped, links collapse to their text, `Enter` or `ctrl+shift+s` silences it.
-- **A voice that fits the reply** — news and briefings are read by an American female voice, code and engineering answers by a British male one, and anything else keeps your session voice. A fenced code block in the reply always wins, since it is evidence rather than a guess.
-- **Nothing is sent for silence** — a mute mic, a stray tap, or a whisper hallucination (`[BLANK_AUDIO]`) is dropped before it costs a call.
+## Install
 
-## Quick start
+pi installs the extensions from this repo, but not the runtime: ffmpeg, a whisper model and Kokoro come from the setup script, which pi never runs for you.
+
+```bash
+pi install git:github.com/zshanhui/pi-voice                 # clones, registers, done
+~/.pi/agent/git/github.com/zshanhui/pi-voice/scripts/setup.sh
+```
+
+Working on the code? Clone it and install the path instead:
 
 ```bash
 git clone https://github.com/zshanhui/pi-voice ~/pi-voice
-cd ~/pi-voice && ./scripts/setup.sh    # installs what is missing, asks before big downloads
-pi install ~/pi-voice                  # or: pi -e ~/pi-voice for one run
+cd ~/pi-voice && ./scripts/setup.sh
+pi install ~/pi-voice
 ```
 
-Then tap your headset once and talk. Grant your terminal microphone access in System Settings → Privacy & Security → Microphone, or capture records silence.
-
-Verify inside pi: `/voice-doctor` reports the backend, model, mic and which tab would answer a tap; `/speak status` reports voice, rate and engine.
+`pi -e <source>` tries either one for a single run without touching settings; `pi update --extensions` updates an installed one (pin `@v1` or a commit to hold still). Then restart pi, grant your terminal microphone access in System Settings → Privacy & Security → Microphone, and check `/voice-doctor` (backend, model, mic, which tab answers a tap) and `/speak status` (voice, rate, engine). macOS only: playback uses `afplay`, capture uses ffmpeg's `avfoundation`.
 
 ### The setup script
 
-`scripts/setup.sh` detects what is present, tells you what is missing, and only downloads after asking. It is idempotent — re-run it any time, including after moving directories.
+Idempotent, HTTPS-only, and it asks before every large download. It installs ffmpeg, a whisper.cpp binary plus ggml model (skipped when mlx-whisper or an API key is available), a Kokoro venv with its two model files, then copies the sidecar and cue wavs into place. It exits **1** when something still needs attention, so a bootstrap can detect it.
 
 | command | what it does |
 |---|---|
 | `./scripts/setup.sh` | guided install of everything missing |
 | `./scripts/setup.sh --dry-run` | report present/missing, change nothing |
-| `./scripts/setup.sh --yes` | unattended (dotfiles bootstrap, CI) |
+| `./scripts/setup.sh --yes` | unattended |
 | `./scripts/setup.sh --whisper small.en` | install a different whisper model |
 | `./scripts/setup.sh --api-only` | no local models, just check for an API key |
-| `./scripts/setup.sh --help` | usage |
 
-It works through five steps and reports each one:
-
-1. `ffmpeg` — capture (`brew install ffmpeg` if missing)
-2. whisper.cpp binary **and** ggml model — transcription; skipped if mlx-whisper or an API key is available
-3. Kokoro venv plus `kokoro-v1.0.int8.onnx` and `voices-v1.0.bin` — synthesis
-4. `sidecar.py` and the cue wav files copied into place
-5. a summary, and the exact `pi install` line to run next
-
-It exits **1** when something still needs attention, so a bootstrap can detect it. Override where things land with `KOKORO_DIR` / `PI_SPEAK_KOKORO_DIR`, `CUES_DIR` / `PI_VOICE_CUES`, `PI_VOICE_MODELS_DIR`, `PYTHON`, or pin the Python package with `KOKORO_PKG="kokoro-onnx==0.4.9"`. Everything is HTTPS-only and resumable.
+Where things land: `KOKORO_DIR`, `CUES_DIR`, `PI_VOICE_MODELS_DIR`, `PYTHON`.
 
 ## Use
 
@@ -61,29 +55,25 @@ It exits **1** when something still needs attention, so a bootstrap can detect i
 | `Enter` `Enter` | start recording from the keyboard (empty editor) |
 | `Enter` while recording | accept and insert the transcript into the editor |
 | `Escape` while recording | discard the clip |
-| `Enter` or `ctrl+shift+s` while it is talking | stop playback (`ctrl+s` is left to the built-in save bindings) |
+| `Enter` or `ctrl+shift+s` while it is talking | stop playback (`ctrl+s` is pi's save binding) |
 | submit any prompt | stops playback too |
 
-A headset tap speaks "listening" after capture has opened — that cue means *talk now* — and sends the transcript straight to the model, since you cannot see an editor. Keyboard dictation inserts into the editor instead, so you can edit before sending.
+A headset tap sends the transcript straight to the model, since you cannot see an editor — the "listening" cue means *talk now*. Keyboard dictation inserts into the editor, so you can edit before sending.
 
 | command | what it does |
 |---|---|
-| `/voice` | toggle recording (the keyboard-free alternative to the chord) |
+| `/voice` | toggle recording |
 | `/voice-doctor` | resolved backend, model, mic, and which tab would answer a tap |
-| `/voice-backend` | show the saved transcriber and what it resolves to |
-| `/voice-backend local\|whisper\|api\|auto` | choose the transcriber; persists across sessions |
-| `/speak` | toggle read-aloud |
-| `/speak on` / `/speak off` | set it explicitly |
+| `/voice-backend [local\|whisper\|api\|auto]` | show or choose the transcriber; persists |
+| `/speak [on\|off]` | toggle or set read-aloud |
 | `/speak status` | voice, rate, language, engine, stop key |
 | `/speak stop` | stop playback now |
 | `/speak last` | re-read the previous reply |
-| `/speak rate 240` | words per minute; persists |
-| `/speak voice` | list every voice the engine has and pick one |
-| `/speak voice af_heart` | set one directly; persists |
-| `/speak zh` | list the Mandarin voices and pick one |
-| `/speak zh zf_xiaobei` | set one directly |
-| `/speak news` | pick the voice that reads news and briefing replies |
-| `/speak tech` | pick the voice that reads code and engineering replies |
+| `/speak rate [wpm]` | words per minute, default 200; persists |
+| `/speak voice [name]` | list the engine's voices and pick one, or set it directly |
+| `/speak zh [name]` | same, for the Mandarin voices |
+| `/speak news [name]` | voice for news and briefing replies |
+| `/speak tech [name]` | voice for code and engineering replies |
 | `/speak uninstall` | print the removal commands |
 
 ## Configuration
@@ -102,18 +92,16 @@ Everything is environment variables; every one is documented in the header of th
 | `PI_SPEAK_VOICE_NEWS` | `af_heart` | voice for replies that read as news reporting; the topic is scored once per reply from your prompt plus the first chunk |
 | `PI_SPEAK_VOICE_TECH` | `bm_george` | voice for replies that read as engineering, and for any reply containing a fenced code block |
 | `PI_SPEAK_RATE` | `200` | words per minute |
-| `PI_SPEAK_STOP_KEY` | `ctrl+shift+s` | key that stops playback; `ctrl+s` is left alone because pi already binds it to saving models and thinking |
+| `PI_SPEAK_STOP_KEY` | `ctrl+shift+s` | stops playback; `ctrl+s` is left alone because pi binds it to saving models and thinking |
 | `PI_SPEAK_ONLY_VOICE` | on | `0` speaks every reply, even answers to typed prompts |
 | `PI_SPEAK` | on | `0` starts with read-aloud disabled |
 | `PI_SPEAK_FOCUS` | on | `0` lets background sessions speak too |
 
-Dictated prompts carry a request for a spoken-style answer, because the reply is read out loud: `PI_VOICE_REPLY_STYLE` defaults to asking for plain conversational sentences with no tables, headings or code blocks. Typed prompts are untouched.
-
 Choices made with `/voice-backend`, `/speak voice`, `/speak news`, `/speak tech` and `/speak rate` persist in `~/.pi/agent/voice-*.json` — edit those files and the next reply uses the new value, no reload.
 
-## How the two halves talk to each other
+## Limitations
 
-Both extensions run in one pi process and coordinate through two owner-only files in the temp directory: a microphone lock (written when recording starts and refreshed every two seconds while it lasts, so playback stops — and stays stopped for that reply, which `/speak last` can re-read — instead of talking into the microphone) and a per-session marker saying whether the prompt was dictated or typed (so a typed prompt gets a silent reply).
+macOS only. One recording at a time: playback and dictation share the microphone through a lock file, so recording stops speech and that reply stays quiet for `/speak last` to re-read. Only the focused pi tab speaks or answers a headset tap — `PI_SPEAK_FOCUS=0` lifts that for playback.
 
 ## Security
 
@@ -122,19 +110,14 @@ Runs as ordinary code with your privileges, and touches the microphone only whil
 ## Development
 
 ```bash
-npm run setup    # same as ./scripts/setup.sh
 npm install
-npm test         # 17 tests: audio level math, cue filtering, speech chunking
+npm test    # 40 tests: audio levels, cue filtering, chunking, prompt shape, topic picking
 ```
-
-## Limitations
-
-macOS only for playback (`afplay`); one recording at a time, since playback and dictation share the microphone through a lock file; only the focused pi tab speaks or answers a headset tap — a background session stays silent (`PI_SPEAK_FOCUS=0` lifts that for playback).
 
 ## Uninstall
 
 ```bash
-pi remove ~/pi-voice
+pi remove <the source you installed>      # e.g. git:github.com/zshanhui/pi-voice
 rm -rf ~/.pi/voice-kokoro ~/.pi/voice-cues ~/.pi/agent/voice-output.json
 ```
 
