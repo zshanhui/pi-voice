@@ -114,3 +114,25 @@ export function joinWavs(buffers: Buffer[]): Buffer | undefined {
 	}
 	return Buffer.concat(pieces);
 }
+
+/**
+ * Append silence to the end of a wav.
+ *
+ * `ffplay` closes the audio device the moment it reaches EOF, so whatever is still
+ * in that device's buffer is dropped. Measured on a Bluetooth output, a 20.000s file
+ * comes back 19.90s of audible audio: about 100ms of the last syllable, which is
+ * exactly long enough to eat a trailing "s" or the decay of a vowel. Padding the
+ * file makes the player run past the end of the speech before it quits.
+ */
+export function withTrailingSilence(wav: Buffer, ms: number): Buffer | undefined {
+	const parsed = parseWav(wav);
+	if (!parsed) return undefined;
+	if (parsed.audioFormat !== 1 || parsed.bitsPerSample === 0) return undefined;
+	if (ms <= 0) return wav;
+
+	const bytesPerFrame = (parsed.bitsPerSample / 8) * parsed.channels;
+	const padding = Math.round(((parsed.sampleRate * ms) / 1000) * bytesPerFrame);
+	if (padding <= 0) return wav;
+
+	return Buffer.concat([pcmHeader(parsed.fmt, parsed.data.length + padding), parsed.data, Buffer.alloc(padding)]);
+}

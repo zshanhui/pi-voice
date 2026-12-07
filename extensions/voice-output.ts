@@ -113,7 +113,7 @@ import { dirname, join } from "node:path";
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
 
-import { joinWavs } from "./lib/wav.ts";
+import { joinWavs, withTrailingSilence } from "./lib/wav.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -414,6 +414,13 @@ const ANNOUNCE_CODE = env("PI_SPEAK_CODE") === "announce";
  * player a minute-long file that barge-in then has to throw away.
  */
 const MAX_BATCH = 6;
+/**
+ * Silence spliced onto the end of everything played. ffplay quits at EOF and drops
+ * whatever is still in the audio device's buffer: a 20s file measured 19.90s of
+ * audible audio, ~100ms, enough to clip the last consonant. Padding by more than
+ * that makes the player run past the speech before it closes. See lib/wav.ts.
+ */
+const TAIL_PAD_MS = 150;
 /**
  * Player process. `ffplay` is preferred when present: both it and `afplay` pay the
  * audio device's start-up per process, but measured on a Bluetooth output the
@@ -1161,6 +1168,35 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	/**
+	 * The file to hand the player: the batch plus enough silence that ffplay's
+	 * shutdown does not eat the last syllable. Falls back to the original file when
+	 * the wav cannot be rewritten, which only costs the tail.
+	 */
+	const padForPlayback = (file: string): string => {
+		let padded: Buffer | undefined;
+		try {
+			padded = withTrailingSilence(readFileSync(file), TAIL_PAD_MS);
+		} catch (error) {
+			log("tail padding skipped", error);
+			return file;
+		}
+		if (!padded) return file;
+		const out = join(tmpdir(), `${TMP_PREFIX}${process.pid}-${tmpSeq++}.wav`);
+		try {
+			closeSync(openSync(out, "wx", 0o600));
+		} catch {
+			/* exists: writeFileSync truncates it */
+		}
+		try {
+			writeFileSync(out, padded);
+			return out;
+		} catch (error) {
+			log("tail padding skipped", error);
+			return file;
+		}
+	};
+
+	/**
 	 * Play one wav and resolve when it is done. ffplay exits at end of file; afplay is
 	 * the fallback because it ships with macOS, but it starts ~0.7s slower here.
 	 */
@@ -1220,18 +1256,20 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 
+			const padded = padForPlayback(wav);
 			const playing: Playback = { controller: new AbortController() };
 			const onAbort = () => playing.controller.abort();
 			signal.addEventListener("abort", onAbort, { once: true });
 			playback = playing;
 			try {
-				await playFile(wav, playing.controller.signal);
+				await playFile(padded, playing.controller.signal);
 			} catch (error) {
 				if (!signal.aborted) log("playback failed", error);
 			} finally {
 				signal.removeEventListener("abort", onAbort);
 				if (playback === playing) playback = undefined;
-				rmSync(wav, { force: true });
+				rmSync(padded, { force: true });
+				if (padded !== wav) rmSync(wav, { force: true });
 			}
 		}
 	};

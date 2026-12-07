@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { joinWavs, parseWav, wavSeconds } from "../extensions/lib/wav.ts";
+import { joinWavs, parseWav, wavSeconds, withTrailingSilence } from "../extensions/lib/wav.ts";
 
 /** A canonical 44-byte-header, 16-bit mono PCM wav holding `samples` int16s. */
 function pcmWav(samples: number[], { sampleRate = 24000, channels = 1 } = {}): Buffer {
@@ -99,4 +99,30 @@ test("wavSeconds reports duration from the data chunk", () => {
 	assert.equal(wavSeconds(oneSecond), 1);
 	assert.equal(wavSeconds(pcmWav(new Array(48000).fill(0))), 2);
 	assert.equal(wavSeconds(Buffer.from("nope")), 0);
+});
+
+test("withTrailingSilence lengthens the audio without touching the samples", () => {
+	const original = pcmWav([1, 2, 3]);
+	const padded = withTrailingSilence(original, 100); // 0.1s at 24kHz mono 16-bit
+	assert.ok(padded);
+
+	const parsed = parseWav(padded);
+	const before = parseWav(original)!;
+	assert.ok(parsed);
+	assert.equal(parsed.data.length - before.data.length, 4800, "0.1s of 24kHz 16-bit mono");
+	assert.deepEqual(parsed.data.subarray(0, before.data.length), before.data);
+	assert.equal(padded.readUInt32LE(4), padded.length - 8, "RIFF size covers the padding");
+	// 150ms is the shipped value; make sure it lands where playback needs it.
+	const shipped = withTrailingSilence(original, 150);
+	assert.ok(shipped);
+	assert.equal(Math.round((parseWav(shipped)!.data.length - before.data.length) / 48), 150);
+});
+
+test("withTrailingSilence leaves nothing to pad alone, and refuses what it cannot rewrite", () => {
+	const original = pcmWav([1, 2]);
+	assert.equal(withTrailingSilence(original, 0), original);
+	const float = pcmWav([1]);
+	float.writeUInt16LE(3, 20);
+	assert.equal(withTrailingSilence(float, 150), undefined);
+	assert.equal(withTrailingSilence(Buffer.from("nope"), 150), undefined);
 });
