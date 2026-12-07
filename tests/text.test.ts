@@ -7,10 +7,13 @@ import {
 	hardWrap,
 	hasHan,
 	isStreamablePartial,
+	messageText,
 	speakable,
 	speechWeight,
 	splitSentences,
+	topicOf,
 } from "../extensions/voice-output.ts";
+import { voicePrompt } from "../extensions/voice-input.ts";
 
 test("splitSentences cuts on sentence ends but not on numbers, paths or abbreviations", () => {
 	const { chunks } = splitSentences(
@@ -154,3 +157,84 @@ function freshState() {
 		lineFolded: false,
 	} as Parameters<typeof feedText>[0];
 }
+
+// --- dictated prompt shape -------------------------------------------------
+// A spoken question gets a spoken answer: the marker identifies the prompt as
+// voice, the style line asks for prose that can be read out loud.
+
+test("voicePrompt puts the marker first, then the reply style, then the words", () => {
+	const prompt = voicePrompt("what's the dell xps 13 going rate", "[tag]", "Reply conversationally.");
+	assert.equal(prompt, "[tag]\nReply conversationally.\nwhat's the dell xps 13 going rate");
+});
+
+test("voicePrompt drops an empty style instead of leaving a blank line", () => {
+	assert.equal(voicePrompt("  hi  ", "[tag]", ""), "[tag]\nhi");
+});
+
+test("voicePrompt still carries the style when the marker is switched off", () => {
+	// PI_VOICE_TAG="" must not take the reply style down with it.
+	assert.equal(voicePrompt("hi", "", "Reply conversationally."), "Reply conversationally.\nhi");
+});
+
+test("voicePrompt with both switched off is the bare transcript", () => {
+	assert.equal(voicePrompt(" hi ", "", ""), "hi");
+});
+
+test("the shipped defaults ask for a conversational reply", (t) => {
+	if (process.env.PI_VOICE_TAG !== undefined || process.env.PI_VOICE_REPLY_STYLE !== undefined) {
+		t.skip("env overrides the defaults in this shell");
+		return;
+	}
+	const prompt = voicePrompt("hello");
+	assert.ok(prompt.startsWith("[voice input:"), prompt);
+	assert.match(prompt, /conversational/i);
+	assert.ok(prompt.endsWith("hello"), prompt);
+});
+
+// --- which voice reads the reply ------------------------------------------
+// A news briefing and a code walkthrough are read by different voices, so the
+// reply has to be classified before the first chunk is synthesized. Scoring is
+// deliberate: a single keyword is too easy to trip, and "no signal" must stay
+// undefined so the session voice wins instead of a guess.
+
+test("topicOf reads a briefing as news", () => {
+	const text =
+		"The ministry announced a new policy, and officials said the satellite launch reported by several outlets is a major deal.";
+	assert.equal(topicOf(text), "news");
+});
+
+test("topicOf reads a code explanation as tech", () => {
+	const text =
+		"The function compiles, but the bug is in the async hook: the promise rejects before the schema validation surfaces the error.";
+	assert.equal(topicOf(text), "tech");
+});
+
+test("topicOf keeps the session voice when there is no signal", () => {
+	// Zero of both, and a tie, both have to stay undefined: a wrong guess swaps
+	// the voice mid-conversation and sounds like a different assistant.
+	assert.equal(topicOf("Looks good to me."), undefined);
+	assert.equal(topicOf(""), undefined);
+});
+
+test("topicOf counts whole words, so a substring is not a hit", () => {
+	// "error" is a signal; "terror" and "compilation of errors" is not the same word
+	// boundary test, so make sure the regex anchors instead of matching inside.
+	assert.equal(topicOf("a terror of the terminal"), undefined);
+});
+
+test("messageText flattens text blocks and ignores the rest", () => {
+	const message = {
+		content: [
+			{ type: "text", text: "first line" },
+			{ type: "image", source: "ignored" },
+			{ type: "text", text: "second line" },
+		],
+	};
+	assert.equal(messageText(message), "first line\nsecond line");
+});
+
+test("messageText handles a plain string, and a message with no content", () => {
+	assert.equal(messageText({ content: "just text" }), "just text");
+	assert.equal(messageText({}), "");
+	assert.equal(messageText({ content: 42 }), "");
+});

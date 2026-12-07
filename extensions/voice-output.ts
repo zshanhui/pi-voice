@@ -46,7 +46,9 @@
  *   and copy sidecar.py next to them (the extension spawns it, JSON lines on stdin)
  *
  * Keys:
- *   ctrl+s            stop playback (change with PI_SPEAK_STOP_KEY)
+ *   ctrl+shift+s      stop playback (change with PI_SPEAK_STOP_KEY).
+ *                     Not ctrl+s: that is the built-in app.models.save /
+ *                     app.thinking.save binding.
  *   enter             stop playback too, while audio is running. The key is not
  *                     consumed: the editor still gets it, so a draft submits, an
  *                     empty submit stays a no-op, and voice-input's double-Enter
@@ -71,12 +73,14 @@
  *   PI_SPEAK_SPEED_ZH     Chinese tempo multiplier, default 1.0 (Mandarin stretches at speed)
  *   PI_SPEAK_LANG         default en-us; zh maps to espeak's cmn
  *   PI_SPEAK_VOICE_ZH     voice for any chunk containing Chinese, default zf_xiaoxiao
+ *   PI_SPEAK_VOICE_NEWS   voice for news/briefing replies, default af_heart
+ *   PI_SPEAK_VOICE_TECH   voice for technical replies, default bm_george
  *   PI_SPEAK_AUTO_LANG=0  disable per-chunk language detection, so everything uses
  *                         the English voice (Chinese is then dropped, not read)
  *   PI_SPEAK_CODE=announce  say "Code block, N lines." instead of silence
  *   PI_SPEAK_MIN_CHARS    minimum chunk length, default 40
  *   PI_SPEAK_MAX_CHARS    maximum chunk length, default 320
- *   PI_SPEAK_STOP_KEY     default "ctrl+s"
+ *   PI_SPEAK_STOP_KEY     default "ctrl+shift+s" (avoid ctrl+s: built-in save)
  *   PI_SPEAK_ENTER=0      do not let Enter stop playback
  *   PI_SPEAK_ONLY_VOICE=0 speak every reply, even ones answering typed prompts
  *   PI_SPEAK_FOCUS=0      let background sessions speak (default: focused tab only)
@@ -124,10 +128,12 @@ const ENV_RATE = (() => {
 interface OutputConfig {
 	voice?: string;
 	zhVoice?: string;
+	newsVoice?: string;
+	techVoice?: string;
 	rate?: number;
 }
 
-const CONFIG_KEYS: Array<keyof OutputConfig> = ["voice", "zhVoice", "rate"];
+const CONFIG_KEYS: Array<keyof OutputConfig> = ["voice", "zhVoice", "newsVoice", "techVoice", "rate"];
 const configPath = () => join(homedir(), ".pi", "agent", "voice-output.json");
 
 function readConfig(): OutputConfig {
@@ -309,6 +315,70 @@ export function hasHan(text: string): boolean {
 	return /[\u3400-\u4dbf\u4e00-\u9fff]/.test(text);
 }
 
+/**
+ * Words that mark a reply as news reporting rather than explanation. Deliberately
+ * concrete: domain nouns and news verbs, not filler like "today" or "week", which
+ * turn up in both kinds of writing and would only add noise to the score.
+ */
+const NEWS_WORDS = [
+	"news", "headline", "headlines", "story", "stories", "report", "reports", "reported",
+	"briefing", "according", "announced", "announcement", "press", "spokesperson",
+	"satellite", "satellites", "rocket", "rockets", "orbit", "orbital", "mission", "missions",
+	"spacecraft", "crew", "agency", "launch", "launches", "launched", "payload", "booster",
+	"market", "markets", "revenue", "valuation", "ipo", "filing", "shares", "investors",
+	"company", "companies", "startup", "startups", "funding", "listed", "listing", "profit",
+	"earnings", "quarterly", "sector", "industry",
+	"government", "minister", "ministry", "policy", "regulator", "sanctions", "election",
+	"deal", "contract", "contracts", "sources", "officials", "analysts", "outlets",
+];
+
+/** Words that mark a reply as engineering: code, tooling, debugging, configuration. */
+const TECH_WORDS = [
+	"code", "codebase", "function", "functions", "bug", "bugs", "error", "errors",
+	"compile", "compiles", "compiler", "typecheck", "type", "types", "typescript", "javascript",
+	"python", "rust", "golang", "api", "apis", "refactor", "rebuild", "deploy", "git",
+	"commit", "merge", "branch", "test", "tests", "stack", "trace", "stacktrace", "regex",
+	"config", "configuration", "configure", "implement", "implementation", "patch", "endpoint",
+	"library", "package", "dependency", "variable", "class", "method", "module", "script",
+	"debug", "runtime", "async", "promise", "hook", "hooks", "interface", "extension",
+	"functionality", "parameter", "refers", "schema", "json", "cli", "stdout", "stderr",
+];
+
+/** How many of `words` appear in `text` as whole words. */
+function score(text: string, words: string[]): number {
+	let hits = 0;
+	for (const word of words) if (new RegExp(`\\b${word}\\b`, "i").test(text)) hits++;
+	return hits;
+}
+
+/**
+ * Which voice profile a reply belongs to.
+ *
+ * Scoring, not first-match: a news reply usually trips several news words and a code
+ * explanation several tech words, so counting is more stable than any single keyword.
+ * A tie, or no signal at all, returns undefined and the caller keeps the session
+ * voice instead of guessing wrong.
+ */
+export function topicOf(text: string): "news" | "tech" | undefined {
+	const news = score(text, NEWS_WORDS);
+	const tech = score(text, TECH_WORDS);
+	if (news === tech) return undefined;
+	return news > tech ? "news" : "tech";
+}
+
+/** Text of a user or assistant message, however its content is shaped. */
+export function messageText(message: { content?: unknown }): string {
+	const content = message?.content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.filter((block): block is { type: string; text: string } =>
+			Boolean(block) && block.type === "text" && typeof block.text === "string",
+		)
+		.map((block) => block.text)
+		.join("\n");
+}
+
 const DEFAULT_VOICE = env("PI_SPEAK_VOICE") ?? SAVED.voice ?? "am_michael";
 
 /**
@@ -316,11 +386,19 @@ const DEFAULT_VOICE = env("PI_SPEAK_VOICE") ?? SAVED.voice ?? "am_michael";
  * the session default is English.
  */
 let ZH_VOICE = env("PI_SPEAK_VOICE_ZH") ?? SAVED.zhVoice ?? "zf_xiaoxiao";
+
+/**
+ * Topic voices. A news briefing and a code walkthrough are read by different people
+ * here: American female for reporting, British male for engineering. `voice` stays the
+ * fallback for replies that match neither profile.
+ */
+let NEWS_VOICE = env("PI_SPEAK_VOICE_NEWS") ?? SAVED.newsVoice ?? "af_heart";
+let TECH_VOICE = env("PI_SPEAK_VOICE_TECH") ?? SAVED.techVoice ?? "bm_george";
 const AUTO_LANG = env("PI_SPEAK_AUTO_LANG") !== "0";
 const MIN_CHARS = Math.max(10, Number(env("PI_SPEAK_MIN_CHARS") ?? "40"));
 const MAX_CHARS = Math.max(MIN_CHARS * 2, Number(env("PI_SPEAK_MAX_CHARS") ?? "320"));
 const ANNOUNCE_CODE = env("PI_SPEAK_CODE") === "announce";
-const STOP_KEY = env("PI_SPEAK_STOP_KEY") ?? "ctrl+s";
+const STOP_KEY = env("PI_SPEAK_STOP_KEY") ?? "ctrl+shift+s";
 /**
  * Enter silences playback, the way a headset tap starts dictation: while audio is
  * running, one Enter stops it. The key is not consumed, so submitting a prompt,
@@ -658,6 +736,14 @@ interface Playback {
 export default function (pi: ExtensionAPI) {
 	let enabled = env("PI_SPEAK") !== "0";
 	let voice = DEFAULT_VOICE;
+	/** The prompt that this reply answers: the strongest signal for which voice to use. */
+	let lastPrompt = "";
+	/** Frozen voice for the reply in progress; undefined means "not decided yet". */
+	let replyVoice: string | undefined;
+	/** A fenced code block appeared in the reply: overrides the topic guess. */
+	let replyHasCode = false;
+	/** Last two raw characters, so a ``` fence split across deltas is still seen. */
+	let fenceTail = "";
 	let rate =
 		ENV_RATE ??
 		(typeof SAVED.rate === "number" && SAVED.rate >= 80 && SAVED.rate <= 500 ? SAVED.rate : 200);
@@ -929,7 +1015,20 @@ export default function (pi: ExtensionAPI) {
 		const base = rate / 200;
 		const clamp = (value: number) => Math.max(0.6, Math.min(1.6, value));
 		if (AUTO_LANG && hasHan(text)) return { voice: ZH_VOICE, lang: "cmn", speed: clamp(base * SPEED_ZH) };
-		return { voice, lang: SPEAK_LANG, speed: clamp(base * SPEED_EN) };
+		// News vs technical is decided once per reply, from the prompt plus the first
+		// chunk, so the voice does not drift from sentence to sentence. The one signal
+		// allowed to override that decision is a code block (below): showing code is
+		// evidence, whereas the keyword counts are only a guess.
+		if (replyHasCode && replyVoice !== TECH_VOICE) {
+			log("topic override", { reason: "code block", voice: TECH_VOICE });
+			replyVoice = TECH_VOICE;
+		}
+		if (!replyVoice) {
+			const topic = topicOf(`${lastPrompt}\n${text}`);
+			replyVoice = topic === "news" ? NEWS_VOICE : topic === "tech" ? TECH_VOICE : voice;
+			log("topic", { topic: topic ?? "none", voice: replyVoice });
+		}
+		return { voice: replyVoice, lang: SPEAK_LANG, speed: clamp(base * SPEED_EN) };
 	};
 
 	/** Synthesize one chunk to a temp wav. */
@@ -1105,6 +1204,8 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const speakNow = (ctx: ExtensionContext, textToSpeak: string) => {
+		replyVoice = undefined; // re-decide for a re-read of an old reply
+		replyHasCode = textToSpeak.includes("```");
 		const chunks: string[] = [];
 		const state = freshTextState();
 		chunks.push(...feedText(state, textToSpeak));
@@ -1176,6 +1277,8 @@ export default function (pi: ExtensionAPI) {
 		const saved = readConfig();
 		if (!env("PI_SPEAK_VOICE") && saved.voice) voice = saved.voice;
 		if (!env("PI_SPEAK_VOICE_ZH") && saved.zhVoice) ZH_VOICE = saved.zhVoice;
+		if (!env("PI_SPEAK_VOICE_NEWS") && saved.newsVoice) NEWS_VOICE = saved.newsVoice;
+		if (!env("PI_SPEAK_VOICE_TECH") && saved.techVoice) TECH_VOICE = saved.techVoice;
 		if (ENV_RATE === undefined && typeof saved.rate === "number") rate = saved.rate;
 		log("saved settings reloaded", { voice, zhVoice: ZH_VOICE, rate });
 	};
@@ -1295,7 +1398,16 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("message_start", async (event, ctx) => {
+		// The prompt decides the voice, and it is readable here before any reply text
+		// exists, so snapshot it now.
+		if (event.message.role === "user") {
+			lastPrompt = messageText(event.message);
+			return;
+		}
 		if (event.message.role !== "assistant") return;
+		replyVoice = undefined;
+		replyHasCode = false;
+		fenceTail = "";
 		text = freshTextState();
 		sawDelta = false;
 		streaming = true;
@@ -1314,6 +1426,20 @@ export default function (pi: ExtensionAPI) {
 		if (streamEvent?.type !== "text_delta") return;
 		if (!enabled) return;
 		sawDelta = true;
+		// A fenced code block beats every keyword check, and it normally shows up
+		// mid-reply — after the first chunk is already spoken. So it is tracked here
+		// and allowed to override an earlier guess, instead of being missed for the
+		// rest of the reply. Only the last two characters are kept: a fence can split
+		// across two deltas, and carrying the whole reply just to find "```" would be
+		// an O(n²) scan over the stream.
+		if (!replyHasCode) {
+			const probe = fenceTail + streamEvent.delta;
+			if (probe.includes("```")) {
+				replyHasCode = true;
+				log("code block detected", { viaDeltas: true });
+			}
+			fenceTail = probe.slice(-2);
+		}
 		if (muted || inBackground) return; // keep tracking the text, just stay quiet
 		const chunks = feedText(text, streamEvent.delta);
 		if (chunks.length > 0) {
@@ -1332,6 +1458,10 @@ export default function (pi: ExtensionAPI) {
 			.map((block) => block.text)
 			.join("\n");
 		if (whole.trim()) lastReply = whole;
+		// The authoritative text gets the final word on the code check, even if the
+		// fence arrived split across deltas.
+		replyHasCode = whole.includes("```");
+		fenceTail = "";
 
 		// Safety net: if no deltas reached us (or the stream produced no text),
 		// speak the authoritative message instead of staying silent.
@@ -1407,10 +1537,10 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const describe = () =>
-		`${enabled ? "on" : "off"} · voice=${voice}${AUTO_LANG ? ` (zh: ${ZH_VOICE})` : ""} · rate=${rate}wpm (en ×${SPEED_EN}, zh ×${SPEED_ZH}) · lang=${SPEAK_LANG} · stop=${STOP_KEY}${ENTER_STOP ? "+enter" : ""}`;
+		`${enabled ? "on" : "off"} · voice=${voice} (news: ${NEWS_VOICE}, tech: ${TECH_VOICE})${AUTO_LANG ? ` (zh: ${ZH_VOICE})` : ""} · rate=${rate}wpm (en ×${SPEED_EN}, zh ×${SPEED_ZH}) · lang=${SPEAK_LANG} · stop=${STOP_KEY}${ENTER_STOP ? "+enter" : ""}`;
 
 	pi.registerCommand("speak", {
-		description: "Read assistant replies aloud (on|off|status|stop|last|rate|voice|uninstall)",
+		description: "Read assistant replies aloud (on|off|status|stop|last|rate|voice|news|tech|uninstall)",
 		handler: async (args, ctx) => {
 			const [head, ...rest] = args.trim().split(/\s+/);
 			const arg = (head ?? "").toLowerCase();
@@ -1482,6 +1612,24 @@ export default function (pi: ExtensionAPI) {
 				}
 				ZH_VOICE = value;
 				saveConfig({ zhVoice: value });
+				if (ctx.hasUI) ctx.ui.notify(`Voice output: ${describe()} · saved`, "info");
+				return;
+			}
+			if (arg === "news" || arg === "tech") {
+				const isNews = arg === "news";
+				const current = isNews ? NEWS_VOICE : TECH_VOICE;
+				if (!value) {
+					const picked = await chooseVoice(ctx, `Voice for ${isNews ? "news" : "technical"} replies`, false, current);
+					if (!picked) return;
+					if (isNews) NEWS_VOICE = picked;
+					else TECH_VOICE = picked;
+					saveConfig(isNews ? { newsVoice: picked } : { techVoice: picked });
+					if (ctx.hasUI) ctx.ui.notify(`Voice output: ${describe()} · saved`, "info");
+					return;
+				}
+				if (isNews) NEWS_VOICE = value;
+				else TECH_VOICE = value;
+				saveConfig(isNews ? { newsVoice: value } : { techVoice: value });
 				if (ctx.hasUI) ctx.ui.notify(`Voice output: ${describe()} · saved`, "info");
 				return;
 			}

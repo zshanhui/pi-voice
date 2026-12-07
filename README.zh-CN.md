@@ -14,7 +14,8 @@
 
 - **免手操作听写**——轻点耳机开始和停止录音。便宜的耳机也能用：它们的按键以 AVRCP 命令的形式到达，而不是媒体键。
 - **按键说话**——没有耳机？在空输入框里连按两次 `Enter` 开始录音，再按 `Enter` 结束。
-- **朗读回答**——本地合成，边流式输出边播放。代码块和表格会被跳过，链接只读文字部分，按 `Enter` 或 `ctrl+s` 可以打断。
+- **朗读回答**——本地合成，边流式输出边播放。代码块和表格会被跳过，链接只读文字部分，按 `Enter` 或 `ctrl+shift+s` 可以打断。
+- **按内容换音色**——新闻、简报类回答用美式女声，代码和工程类回答用英式男声，其余回答沿用当前会话的音色。回答里出现代码块时一定用工程音色，因为那是证据，不是猜测。
 - **没有声音就不发送**——麦克风被静音、误触，或者 whisper 凭空编出的内容（例如 `[BLANK_AUDIO]`），都会在消耗一次调用之前被丢掉。
 
 ## 快速开始
@@ -60,7 +61,7 @@ pi install ~/pi-voice                  # 或：pi -e ~/pi-voice 只试一次
 | 连按两次 `Enter` | 用键盘开始录音（输入框为空时） |
 | 录音时按 `Enter` | 接受转写并插入输入框 |
 | 录音时按 `Escape` | 丢弃这段录音 |
-| 它正在说话时按 `Enter` 或 `ctrl+s` | 停止播放 |
+| 它正在说话时按 `Enter` 或 `ctrl+shift+s` | 停止播放（`ctrl+s` 留给 pi 内置的保存快捷键） |
 | 提交任何提问 | 也会停止播放 |
 
 轻点耳机后，提示音「listening」会在录音真正开始之后才响——这句话的意思是*现在可以说话*——转写结果直接发给模型，因为你可能看不到输入框。用键盘听写则插入到输入框里，方便发送前修改。
@@ -81,6 +82,8 @@ pi install ~/pi-voice                  # 或：pi -e ~/pi-voice 只试一次
 | `/speak voice af_heart` | 直接指定某一个；会保存 |
 | `/speak zh` | 列出中文音色并选择 |
 | `/speak zh zf_xiaobei` | 直接指定某一个 |
+| `/speak news` | 选择朗读新闻、简报类回答的音色 |
+| `/speak tech` | 选择朗读代码、工程类回答的音色 |
 | `/speak uninstall` | 打印卸载命令 |
 
 ## 配置
@@ -89,18 +92,24 @@ pi install ~/pi-voice                  # 或：pi -e ~/pi-voice 只试一次
 
 | 变量 | 默认值 | 含义 |
 |---|---|---|
+| `PI_VOICE_REPLY_STYLE` | 开 | 附加在语音提问后的要求：用口语化、能念出来的方式回答；设为 `0` 则不加 |
 | `PI_VOICE_MIN_DB` | `-40` | 静音阈值（dBFS）——低于此值的片段不会被转写 |
 | `PI_VOICE_CUE_DELAY_MS` | `1000` | 念出「listening」之前先录音多久；设备慢就调大 |
 | `PI_VOICE_EARBUD` | 开 | 设为 `0` 关闭耳机监听 |
 | `PI_VOICE_BACKEND` | `auto` | `whisper-cli`、`parakeet`、`mlx` 或 `api`（需要 `PI_VOICE_API_KEY`） |
 | `PI_SPEAK_VOICE` | `am_michael` | 朗读音色，例如 `af_heart`、`bm_george` |
 | `PI_SPEAK_VOICE_ZH` | `zf_xiaoxiao` | 只要一个片段里出现中文就用这个音色——英文音色完全读不出中文，而中文音色读英文只是带口音 |
+| `PI_SPEAK_VOICE_NEWS` | `af_heart` | 读起来像新闻报道的回答用这个音色；每条回答只从你的提问加第一段里判定一次 |
+| `PI_SPEAK_VOICE_TECH` | `bm_george` | 读起来像工程内容的回答用这个音色；带代码块的回答也会切到它 |
 | `PI_SPEAK_RATE` | `200` | 每分钟词数 |
+| `PI_SPEAK_STOP_KEY` | `ctrl+shift+s` | 停止播放的快捷键；不动 `ctrl+s`，因为 pi 已经把它绑给了保存模型和思考设置 |
 | `PI_SPEAK_ONLY_VOICE` | 开 | 设为 `0` 时所有回答都朗读，包括对键盘提问的回答 |
 | `PI_SPEAK` | 开 | 设为 `0` 时启动即为关闭朗读 |
 | `PI_SPEAK_FOCUS` | 开 | 设为 `0` 时后台会话也会朗读 |
 
-用 `/voice-backend`、`/speak voice` 和 `/speak rate` 做出的选择保存在 `~/.pi/agent/voice-*.json` 里——直接编辑这些文件，下一次回答就会用新值，不需要 reload。
+语音提问会附带一句「用口语回答」的要求，因为回答是要念出来的：`PI_VOICE_REPLY_STYLE` 默认要求用平实的口语句子，不要表格、标题和代码块。键盘输入的提问不受影响。
+
+用 `/voice-backend`、`/speak voice`、`/speak news`、`/speak tech` 和 `/speak rate` 做出的选择保存在 `~/.pi/agent/voice-*.json` 里——直接编辑这些文件，下一次回答就会用新值，不需要 reload。
 
 ## 两个扩展如何配合
 

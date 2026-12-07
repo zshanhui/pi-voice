@@ -99,6 +99,10 @@
  *                      "[voice input: transcribed from speech, expect misheard
  *                      words]". Empty or "0"
  *                      submits the bare transcript.
+ *   PI_VOICE_REPLY_STYLE  line added after that marker asking for a spoken-style
+ *                      answer (plain prose, no markdown), default on and kept to
+ *                      one short line so it does not crowd the sticky question
+ *                      bar. "0" or "" leaves the reply register alone.
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -125,6 +129,9 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
+import { PROMPT_PREFIX, REPLY_STYLE, VOICE_TAG, voicePrompt } from "./lib/voice-prompt.ts";
+
+export { REPLY_STYLE, VOICE_TAG, voicePrompt };
 
 const SAMPLE_RATE = 16000;
 const BYTES_PER_SECOND = SAMPLE_RATE * 2; // mono, 16-bit PCM
@@ -167,16 +174,10 @@ const CANCEL_HINT = ENTER_STOP ? " Enter cancels" : "";
 const FFMPEG = env("PI_VOICE_FFMPEG") ?? "ffmpeg";
 
 /**
- * Marker prepended to submitted prompts that came from the microphone, so the
- * model knows the text was transcribed rather than typed. Set PI_VOICE_TAG to
- * an empty string or "0" to submit the bare transcript.
+ * The marker and the reply style live in lib/voice-prompt.ts, because
+ * sticky-question.ts has to recognize that same block to leave it out of the
+ * prompt pinned above the editor. See that file for the env knobs.
  */
-const VOICE_TAG = (() => {
-	const raw = process.env.PI_VOICE_TAG;
-	if (raw === undefined) return "[voice input: transcribed from speech, expect misheard words]";
-	const value = raw.trim();
-	return value === "0" || value === "" ? "" : value;
-})();
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -921,7 +922,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (AUTO_SUBMIT || current.handsFree) {
-				const payload = VOICE_TAG ? `${VOICE_TAG}\n${text}` : text;
+				const payload = voicePrompt(text);
 				pi.sendUserMessage(payload, ctx.isIdle() ? undefined : { deliverAs: "steer" });
 				// "Sending" means it is on its way: play it here, not at trigger time.
 				if (current.handsFree) void cue("stop");
@@ -1360,12 +1361,12 @@ export default function (pi: ExtensionAPI) {
 			if (ctx.hasUI) ctx.ui.notify("Voice: blank audio — nothing sent", "warning");
 			return { action: "handled" as const };
 		}
-		if (!VOICE_TAG || !submitted.includes(dictated)) return undefined;
+		if (!PROMPT_PREFIX || !submitted.includes(dictated)) return undefined;
 		// The user may have typed around a junk draft, so strip the cue blocks out of
 		// the submission too: "[BLANK_AUDIO] hello" becomes "hello", not garbage the
 		// model has to filter itself.
 		const text = stripCueBlocks(event.text).trim();
-		return { action: "transform" as const, text: `${VOICE_TAG}\n${text}` };
+		return { action: "transform" as const, text: voicePrompt(text) };
 	});
 
 	pi.registerCommand("voice", {
